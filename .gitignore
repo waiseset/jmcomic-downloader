@@ -1,0 +1,43 @@
+# ---- 运行时私有数据（绝不入库）----
+config.json
+selftest_cred.json
+records.json
+fav_cache_*.json
+crash.log
+*.log
+
+# ---- 下载产物 ----
+downloads/
+covers/
+dist/
+build/
+发布/
+
+# ---- Python ----
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+
+# ---- 本地开发/截图临时件 ----
+uicheck_*.png
+v13*_*.png
+e2e_*.png
+live_*.png
+crop_check.png
+tools/_*
+tools/reports/
+
+# ---- 系统 ----
+Thumbs.db
+desktop.ini
+.DS_Store
+
+# ---- 个人数据 / 记忆插件 ----
+.memsearch/
+收藏列表.md
+favorites.json
+stats.txt
+download_report.md
+使用说明.txt

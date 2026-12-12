@@ -1,0 +1,2997 @@
+# -*- coding: utf-8 -*-
+"""
+JMComic 收藏下载器（GUI 版）
+
+功能：
+  1. 启动后自行输入 JM 账号 / 密码登录（不预置任何账号，可多人使用，支持记住多个账号）
+  2. 拉取当前账号的全部收藏，列表展示（序号 / 相册ID / 标题 / 作者 / 分类 / 状态）
+  3. 支持搜索、分类过滤、勾选、按序号或相册ID批量下载
+  4. 异步流水线下载引擎：多部并发 + 图片并发 + 章节并发，下载后统一转 PNG（可选 JPG / 原格式）
+  5. 进度条 + 可折叠日志 + 停止按钮 + 导出列表
+
+打包：
+  python build_exe.py
+"""
+import os
+import sys
+import io
+import json
+import re
+import time
+import math
+import base64
+import shutil
+import queue
+import logging
+import threading
+import traceback
+import asyncio
+
+# ---------------------------------------------------------------- 基础环境适配
+# PyInstaller --windowed 模式下 stdout/stderr 是 None，jmcomic 的日志会炸
+if getattr(sys, "stdout", None) is None:
+    sys.stdout = open(os.devnull, "w", encoding="utf-8")
+if getattr(sys, "stderr", None) is None:
+    sys.stderr = open(os.devnull, "w", encoding="utf-8")
+
+if sys.platform == "win32":
+    try:
+        import ctypes
+        ctypes.windll.shcore.SetProcessDpiAwareness(1)
+    except Exception:
+        pass
+
+import tkinter as tk
+from tkinter import ttk, filedialog, messagebox
+
+from PIL import Image, ImageTk
+
+import jmcomic
+from jmcomic import JmOption
+from jmcomic.jm_task_context import DownloadControl
+
+APP_NAME = "JMComic 收藏下载器"
+APP_VERSION = "1.3.5"
+
+# 封面缩略图（列表封面视图 / 详情侧栏）尺寸
+THUMB_SIZE = (132, 176)      # 3:4 封面缩略图
+COVER_BIG = (208, 277)       # 侧栏大封面
+CELL_W = 152
+CELL_H = 224
+
+SUFFIX_CHOICES = [
+    ("PNG（推荐，无损转码）", ".png"),
+    ("JPG（体积小，有损）", ".jpg"),
+    ("保持原图格式", ""),
+]
+
+CATEGORY_ALL = "全部分类"
+
+# 收藏列表排序：JM 接口的 o=mr 就是「收藏时间」（新收藏在前，越往后越早），
+# 其余模式都是在本机对这个顺序再做一次重排。
+SORT_TIME_DESC = "收藏时间↓"
+SORT_TIME_ASC = "收藏时间↑"
+SORT_TITLE = "标题"
+SORT_AUTHOR = "作者"
+SORT_MODES = [SORT_TIME_DESC, SORT_TIME_ASC, SORT_TITLE, SORT_AUTHOR]
+
+
+def sort_favorites(items, mode=SORT_TIME_DESC):
+    """按显示模式排列收藏。
+
+    收藏时间：接口返回顺序即收藏时间降序（新在前），所以 ↓ 原样、↑ 整体反转，
+    这样「越往下越早」在默认模式下天然成立。
+    """
+    items = list(items or [])
+    if mode == SORT_TIME_ASC:
+        return list(reversed(items))
+    if mode == SORT_TITLE:
+        return sorted(items, key=lambda it: (it.get("title") or "").lower())
+    if mode == SORT_AUTHOR:
+        return sorted(items, key=lambda it: ((it.get("author") or "").lower(),
+                                             (it.get("title") or "").lower()))
+    return items                      # 收藏时间↓ = 接口顺序
+
+
+def app_dir():
+    if getattr(sys, "frozen", False):
+        return os.path.dirname(os.path.abspath(sys.executable))
+    return os.path.dirname(os.path.abspath(__file__))
+
+
+def config_path():
+    p = os.path.join(app_dir(), "config.json")
+    try:
+        with open(os.path.join(app_dir(), ".write_test"), "w"):
+            pass
+        os.remove(os.path.join(app_dir(), ".write_test"))
+        return p
+    except Exception:
+        d = os.path.join(os.environ.get("APPDATA", os.path.expanduser("~")), "JMComicDownloader")
+        os.makedirs(d, exist_ok=True)
+        return os.path.join(d, "config.json")
+
+
+def _mask(text):
+    if not text:
+        return ""
+    key = b"jm-downloader-2025"
+    raw = text.encode("utf-8")
+    return base64.b64encode(bytes(b ^ key[i % len(key)] for i, b in enumerate(raw))).decode("ascii")
+
+
+def _unmask(blob):
+    if not blob:
+        return ""
+    try:
+        key = b"jm-downloader-2025"
+        raw = base64.b64decode(blob.encode("ascii"))
+        return bytes(b ^ key[i % len(key)] for i, b in enumerate(raw)).decode("utf-8")
+    except Exception:
+        return ""
+
+
+def _crash_dump(tag=""):
+    """把当前异常栈写到 crash.log，便于「打不开」时排查。"""
+    try:
+        text = "".join(traceback.format_exception(*sys.exc_info()))
+        with open(os.path.join(app_dir(), "crash.log"), "a", encoding="utf-8") as fh:
+            fh.write("\n[%s] %s\n%s\n" % (time.strftime("%Y-%m-%d %H:%M:%S"), tag, text))
+    except Exception:
+        pass
+
+
+def default_config():
+    return {
+        "config_ver": 2,
+        "accounts": [],
+        "out_dir": os.path.join(app_dir(), "downloads"),
+        "suffix": ".png",
+        # 下载引擎：同时下载的漫画部数 / 全局图片并发 / 每部的章节并发
+        "album_workers": 4,
+        "image_threads": 48,
+        "photo_threads": 8,
+        "skip_exist": True,
+        "fav_workers": 4,
+        "cover_workers": 4,
+        "view_mode": "list",
+    "sort_mode": SORT_TIME_DESC,
+        "last_user": "",
+    }
+
+
+def load_config():
+    """读配置；缺失/损坏/空文件时补齐默认值并写回，保证 config.json 始终可读。"""
+    path = config_path()
+    raw = {}
+    if os.path.exists(path) and os.path.getsize(path) > 0:
+        try:
+            with open(path, encoding="utf-8") as f:
+                data = json.load(f)
+            if isinstance(data, dict):
+                raw = data
+        except Exception:
+            raw = {}
+    cfg = default_config()
+    cfg.update(raw)
+    if not isinstance(cfg.get("accounts"), list):
+        cfg["accounts"] = []
+    # v1.0 的串行参数（image 16 / photo 3）不再适用：升级到异步引擎默认值一次
+    try:
+        ver = int(cfg.get("config_ver") or 1)
+    except Exception:
+        ver = 1
+    if ver < 2:
+        cfg["album_workers"] = 4
+        cfg["image_threads"] = 48
+        cfg["photo_threads"] = 8
+        cfg["config_ver"] = 2
+    for k in ("album_workers", "image_threads", "photo_threads", "fav_workers"):
+        try:
+            cfg[k] = int(cfg[k])
+        except Exception:
+            cfg[k] = default_config()[k]
+    if not os.path.exists(path) or os.path.getsize(path) == 0 or raw != cfg:
+        save_config(cfg)
+    return cfg
+
+
+def save_config(cfg):
+    try:
+        with open(config_path(), "w", encoding="utf-8") as f:
+            json.dump(cfg, f, ensure_ascii=False, indent=2)
+    except Exception:
+        pass
+
+
+# ------------------------------------------------------------------ 日志桥
+class QueueLogHandler(logging.Handler):
+    def __init__(self, q):
+        super().__init__()
+        self.q = q
+        self.setFormatter(logging.Formatter("%(message)s"))
+
+    def emit(self, record):
+        try:
+            self.q.put(("log", self.format(record)))
+        except Exception:
+            pass
+
+
+# ------------------------------------------------------------------ 选择解析
+def parse_selection(text):
+    """'3,12,40-45' -> [3, 12, 40, ..., 45]"""
+    out = []
+    for part in re.split(r"[,，;；\s]+", (text or "").strip()):
+        if not part:
+            continue
+        m = re.fullmatch(r"(\d+)\s*[-~至]\s*(\d+)", part)
+        if m:
+            a, b = int(m.group(1)), int(m.group(2))
+            out.extend(range(min(a, b), max(a, b) + 1))
+        elif part.isdigit():
+            out.append(int(part))
+    seen, uniq = set(), []
+    for x in out:
+        if x not in seen:
+            seen.add(x)
+            uniq.append(x)
+    return uniq
+
+
+IMG_EXTS = (".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp")
+
+
+def count_images(dirpath, exts=IMG_EXTS):
+    n = 0
+    if not dirpath or not os.path.isdir(dirpath):
+        return 0
+    for root, _dirs, files in os.walk(dirpath):
+        n += sum(1 for f in files if f.lower().endswith(exts))
+    return n
+
+
+def album_has_images(dirpath):
+    """只看第一层/第二层有没有图片，比全量统计快；用于判断是否已下载。"""
+    if not os.path.isdir(dirpath):
+        return False
+    for root, dirs, files in os.walk(dirpath):
+        if any(f.lower().endswith(IMG_EXTS) for f in files):
+            return True
+        if root.count(os.sep) - dirpath.count(os.sep) >= 1:
+            dirs[:] = []
+    return False
+
+
+# ------------------------------------------------------------------ 封面 / 详情
+COVERS_DIR = "covers"
+
+
+def covers_dir():
+    d = os.path.join(app_dir(), COVERS_DIR)
+    try:
+        os.makedirs(d, exist_ok=True)
+    except Exception:
+        pass
+    return d
+
+
+def cover_path(aid, size=""):
+    return os.path.join(covers_dir(), f"{aid}{size or ''}.jpg")
+
+
+def fetch_cover(client, aid, size="", tries=3):
+    """下载封面到本地缓存（已存在则直接返回）；失败重试几次。"""
+    p = cover_path(aid, size)
+    if os.path.exists(p) and os.path.getsize(p) > 512:
+        return p
+    last = None
+    for i in range(max(1, tries)):
+        try:
+            # 注意：jmcomic 按扩展名决定解码方式，临时文件也必须用 .jpg 后缀
+            client.download_album_cover(str(aid), p, size)
+            if os.path.exists(p) and os.path.getsize(p) > 512:
+                return p
+            last = RuntimeError("封面文件为空")
+        except Exception as e:            # 图床节点随机，失败换一次再试
+            last = e
+            try:
+                if os.path.exists(p) and os.path.getsize(p) <= 512:
+                    os.remove(p)
+            except Exception:
+                pass
+            time.sleep(0.4 * (i + 1))
+    raise last or RuntimeError("封面下载失败")
+
+
+def _join_list(value):
+    if isinstance(value, (list, tuple)):
+        return "、".join(str(x) for x in value if str(x).strip())
+    return "" if value is None else str(value)
+
+
+def album_detail_dict(detail):
+    """把 jmcomic 的 JmAlbumDetail 压成 UI 用的字典。"""
+    eps = getattr(detail, "episode_list", None) or []
+    desc = (getattr(detail, "description", "") or "").strip()
+    return {
+        "id": str(getattr(detail, "album_id", "")),
+        "name": getattr(detail, "name", "") or "",
+        "authors": _join_list(getattr(detail, "authors", [])),
+        "tags": _join_list(getattr(detail, "tags", [])),
+        "works": _join_list(getattr(detail, "works", [])),
+        "actors": _join_list(getattr(detail, "actors", [])),
+        "pages": int(getattr(detail, "page_count", 0) or 0),
+        "episodes": len(eps),
+        "pub": _join_list(getattr(detail, "pub_date", "")),
+        "updated": _join_list(getattr(detail, "update_date", "")),
+        "likes": getattr(detail, "likes", 0),
+        "views": getattr(detail, "views", 0),
+        "comments": getattr(detail, "comment_count", 0),
+        "desc": desc,
+    }
+
+
+# ------------------------------------------------------------------ 下载记录
+RECORDS_FILE = "records.json"
+ALBUM_MARK = ".jm_album.json"
+_records_lock = threading.Lock()
+
+
+def records_path():
+    return os.path.join(app_dir(), RECORDS_FILE)
+
+
+def load_records():
+    """下载记录：{相册ID: {id,title,dir,chapters,images,ts,user}}，坏文件按空处理。"""
+    path = records_path()
+    if not os.path.exists(path):
+        return {}
+    try:
+        with open(path, encoding="utf-8") as f:
+            data = json.load(f)
+        items = data.get("items") if isinstance(data, dict) else data
+        recs = {}
+        if isinstance(items, dict):
+            for k, v in items.items():
+                if isinstance(v, dict):
+                    v.setdefault("id", str(k))
+                    recs[str(k)] = v
+        elif isinstance(items, list):
+            for v in items:
+                if isinstance(v, dict) and v.get("id"):
+                    recs[str(v["id"])] = v
+        return recs
+    except Exception:
+        return {}
+
+
+def save_records(recs):
+    path = records_path()
+    tmp = path + ".tmp"
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump({"version": 1, "saved_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+                       "items": recs}, f, ensure_ascii=False, indent=1)
+        os.replace(tmp, path)
+        return True
+    except Exception:
+        return False
+
+
+def add_record(aid, title="", dirpath="", chapters=0, images=0, user="", note=""):
+    """写一条下载记录并立刻落盘，返回记录字典。"""
+    rec = {
+        "id": str(aid),
+        "title": title or "",
+        "dir": dirpath or "",
+        "chapters": int(chapters or 0),
+        "images": int(images or 0),
+        "ts": time.strftime("%Y-%m-%d %H:%M:%S"),
+        "user": user or "",
+        "note": note or "",
+    }
+    with _records_lock:
+        recs = load_records()
+        old = recs.get(rec["id"])
+        if old:
+            if not rec["dir"]:
+                rec["dir"] = old.get("dir", "")
+            if not rec["title"]:
+                rec["title"] = old.get("title", "")
+            if not rec["images"]:
+                rec["images"] = int(old.get("images") or 0)
+            if not rec["chapters"]:
+                rec["chapters"] = int(old.get("chapters") or 0)
+        recs[rec["id"]] = rec
+        save_records(recs)
+    return rec
+
+
+def remove_records(ids):
+    with _records_lock:
+        recs = load_records()
+        for i in ids:
+            recs.pop(str(i), None)
+        save_records(recs)
+    return recs
+
+
+# ------------------------------------------------------------------ 落地目录整理
+def safe_dirname(name, fallback="未命名"):
+    """把相册名清洗成合法的 Windows 目录名。"""
+    s = str(name or "").strip()
+    s = re.sub(r'[\\/:*?"<>|\r\n\t]+', "_", s)
+    s = re.sub(r"\s+", " ", s).strip().strip(".")
+    if not s:
+        s = fallback
+    if len(s) > 90:
+        s = s[:90].rstrip()
+    return s
+
+
+def read_album_mark(dirpath):
+    p = os.path.join(dirpath, ALBUM_MARK)
+    if not os.path.isfile(p):
+        return None
+    try:
+        with open(p, encoding="utf-8") as f:
+            return json.load(f)
+    except Exception:
+        return None
+
+
+def write_album_mark(dirpath, aid, title, chapters):
+    p = os.path.join(dirpath, ALBUM_MARK)
+    try:
+        with open(p, "w", encoding="utf-8") as f:
+            json.dump({"album_id": str(aid), "title": title, "chapters": int(chapters),
+                       "ts": time.strftime("%Y-%m-%d %H:%M:%S")}, f, ensure_ascii=False)
+    except Exception:
+        return
+    if sys.platform == "win32":
+        try:
+            import ctypes
+            FILE_ATTRIBUTE_HIDDEN = 0x02
+            ctypes.windll.kernel32.SetFileAttributesW(str(p), FILE_ATTRIBUTE_HIDDEN)
+        except Exception:
+            pass
+
+
+def resolve_album_dir(out_dir, album_name, aid):
+    """确定这部漫画的最终目录：<输出目录>/<漫画名>，同名不同相册时追加 [相册ID]。"""
+    base = safe_dirname(album_name, fallback=str(aid))
+    for attempt in range(50):
+        if attempt == 0:
+            name = base
+        elif attempt == 1:
+            name = f"{base} [{aid}]"
+        else:
+            name = f"{base} [{aid}-{attempt}]"
+        path = os.path.join(out_dir, name)
+        if not os.path.isdir(path):
+            return path
+        mark = read_album_mark(path)
+        if mark and str(mark.get("album_id")) == str(aid):
+            return path
+        if mark is None and not album_has_images(path):
+            return path
+    return os.path.join(out_dir, f"{base} [{aid}-{int(time.time())}]")
+
+
+def _move_into(src_dir, dst_dir):
+    """把 src_dir 下的所有文件移到 dst_dir（同盘走 os.replace，跨盘回退 shutil.move）。"""
+    os.makedirs(dst_dir, exist_ok=True)
+    moved = 0
+    for name in os.listdir(src_dir):
+        s = os.path.join(src_dir, name)
+        if not os.path.isfile(s):
+            continue
+        d = os.path.join(dst_dir, name)
+        try:
+            os.replace(s, d)
+        except Exception:
+            try:
+                shutil.move(s, d)
+            except Exception:
+                continue
+        moved += 1
+    return moved
+
+
+def finalize_album_dir(staging_root, out_dir, aid, album_name="", fallback_title=""):
+    """把暂存目录 <staging>/<aid>/<章节序号>/* 整理成最终结构。
+
+    只有一话：<输出>/<漫画名>/00001.png …
+    多话    ：<输出>/<漫画名>/第1话/00001.png …、第2话/…
+    返回 dict(dir, chapters, images)；暂存目录不存在时返回 None。
+    """
+    src_root = os.path.join(staging_root, str(aid))
+    if not os.path.isdir(src_root):
+        return None
+
+    subs = [d for d in os.listdir(src_root) if os.path.isdir(os.path.join(src_root, d))]
+    chaps = sorted([d for d in subs if d.isdigit()], key=int)
+    if not chaps and album_has_images(src_root):
+        chaps = [""]  # 兜底：图片直接落在相册暂存根目录
+
+    target = resolve_album_dir(out_dir, album_name or fallback_title or str(aid), aid)
+    os.makedirs(target, exist_ok=True)
+
+    if len(chaps) <= 1:
+        src = os.path.join(src_root, chaps[0]) if chaps and chaps[0] else src_root
+        _move_into(src, target)
+        chapters = 1
+    else:
+        for i, ch in enumerate(chaps, 1):
+            _move_into(os.path.join(src_root, ch), os.path.join(target, f"第{i}话"))
+        chapters = len(chaps)
+
+    images = count_images(target)
+    write_album_mark(target, aid, os.path.basename(target), chapters)
+
+    try:
+        shutil.rmtree(src_root, ignore_errors=True)
+        if not os.listdir(staging_root):
+            os.rmdir(staging_root)
+    except Exception:
+        pass
+
+    return {"dir": target, "chapters": chapters, "images": images}
+
+
+# ------------------------------------------------------------------ 收藏缓存
+def fav_cache_path(user):
+    safe = re.sub(r"[^0-9A-Za-z_.@-]", "_", user or "default")
+    return os.path.join(app_dir(), f"fav_cache_{safe}.json")
+
+
+def load_fav_cache(user):
+    path = fav_cache_path(user)
+    if not os.path.exists(path):
+        return None
+    try:
+        with open(path, encoding="utf-8") as f:
+            data = json.load(f)
+        items = data.get("items") if isinstance(data, dict) else data
+        if isinstance(items, list) and items:
+            return items
+    except Exception:
+        pass
+    return None
+
+
+def save_fav_cache(user, items, total):
+    try:
+        with open(fav_cache_path(user), "w", encoding="utf-8") as f:
+            json.dump({"user": user, "total": total, "saved_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+                       "items": items}, f, ensure_ascii=False)
+    except Exception:
+        pass
+
+
+# ------------------------------------------------------------------ JmOption
+
+def merge_favorites(old, new_items):
+    """把旧缓存里「这次没取到」的条目补到末尾，避免因为接口抖动整块消失。"""
+    have = {it.get("album_id") for it in new_items}
+    back = [it for it in (old or []) if it.get("album_id") and it["album_id"] not in have]
+    return list(new_items) + back, len(back)
+
+
+def gather_favorites(fetch, first_page, total, total_pages, workers=4, log=None,
+                     progress=None, max_passes=4):
+    """把收藏取全（JM 镜像的分页会抖动，同一部可能在两页出现、也有页被跳过）。
+
+    做法：多轮扫描，记下每部「最小估计位次」=(页-1)*page_size+页内序号，
+    直到条数达到 total 或某一轮没有新增为止；最后按估计位次排序即为时间序。
+    fetch(page_no, slot) -> JmFavoritePage（slot 挑 client）。
+    返回 (items, info)，items 为 [(aid, meta)]。
+    """
+    page_size = int(getattr(first_page, "page_size", 20) or 20)
+    pos = {}            # aid -> [最小估计位次, meta]
+    pos_last = {}       # aid -> 最后一轮看到的位次（排序优先用它，避免多轮快照混排）
+
+    def absorb(pno, pg):
+        for i, (aid, meta) in enumerate(pg.content):
+            aid = str(aid)
+            p = (pno - 1) * page_size + i
+            cur = pos.get(aid)
+            if cur is None:
+                pos[aid] = [p, meta]
+            elif p < cur[0]:
+                cur[0] = p
+            pos_last[aid] = p
+
+    absorb(1, first_page)
+    failed = []
+
+    def one_pass(pass_no):
+        before = len(pos)
+        rest = [p for p in range(1, total_pages + 1) if p != 1] if pass_no == 1 \
+            else list(range(1, total_pages + 1))     # 补漏轮连第 1 页一起重取
+
+        def task(pno, slot):
+            try:
+                absorb(pno, fetch(pno, slot))
+            except Exception as e:
+                failed.append((pass_no, pno))
+                if log:
+                    log(f"第 {pass_no} 轮第 {pno} 页失败：{type(e).__name__}: {str(e)[:70]}")
+            if progress:
+                progress(len(pos), total)
+
+        if pass_no == 1:
+            from concurrent.futures import ThreadPoolExecutor
+            with ThreadPoolExecutor(max_workers=max(1, workers)) as ex:
+                list(ex.map(lambda pno: task(pno, pno % max(1, workers)), rest))
+        else:
+            for pno in rest:                    # 补漏轮走单条顺序，减少抖动
+                task(pno, 0)
+        return len(pos) - before
+
+    passes = 0
+    while passes < max_passes:
+        passes += 1
+        grew = one_pass(passes)
+        if len(pos) >= total:
+            break
+        if grew == 0 and passes >= 2:
+            break
+        if log and len(pos) < total:
+            log(f"第 {passes} 轮：已取 {len(pos)}/{total}，继续补漏")
+
+    items = [(aid, meta) for aid, (p, meta) in
+             sorted(pos.items(), key=lambda kv: (pos_last.get(kv[0], kv[1][0]), kv[1][0]))]
+    total_live = max(int(total or 0), len(items))      # 接口 total 滞后时以实取为准
+    return items, {"total": total_live, "got": len(items), "passes": passes,
+                   "failed_pages": len(failed), "complete": len(items) >= int(total or 0)}
+
+
+def build_option(user, pwd, out_dir, suffix=".png", image_threads=16, photo_threads=3,
+                 rule="Bd_Aid_Pindex"):
+    """统一构造 JmOption。
+
+    注意：账号密码必须放在 "auth" 里，不能塞进 postman.meta_data
+    （meta_data 会被当作 request 的 kwargs，报 unexpected keyword 'username'）。
+    image_threads 在这里表示「单部漫画内部的图片并发」，全局并发由外层信号量兜住。
+    rule 默认 Bd_Aid_Pindex：先落到 <base_dir>/<相册ID>/<章节序号>/，
+    下载完成后再由 finalize_album_dir 整理成「漫画名/图片」或「漫画名/第N话/图片」。
+    """
+    return JmOption.construct({
+        "dir_rule": {"base_dir": out_dir, "rule": rule},
+        "download": {
+            "cache": True,
+            "image": {"decode": True, "suffix": suffix or None},
+            "threading": {"image": int(image_threads), "photo": int(photo_threads)},
+            "threading_batch_count": 5,
+        },
+        "client": {"impl": "api", "postman": {"type": "curl_cffi"}},
+        "auth": {"username": user, "password": pwd},
+    })
+
+
+def fetch_favorites_page(option, client, page_no, tries=6, log=None, relogin_lock=None):
+    """拉取收藏某一页，失败自动重试并重新登录；返回 (page, client)。
+
+    JM 的接口域名会轮换，换域名后偶发 401（請先登入會員），
+    重新 login_with_option_auth 拿到新 cookie 再换新 client 即可恢复。
+    多线程并发翻页时用 relogin_lock 串行化重登，避免同时改 option.auth。
+    """
+    last = None
+    for attempt in range(1, tries + 1):
+        try:
+            return client.favorite_folder(page=page_no, order_by="mr"), client
+        except Exception as e:
+            last = e
+            msg = str(e)
+            need_login = ("401" in msg) or ("請先登入" in msg) or ("请先登入" in msg) \
+                         or ("login" in msg.lower() and "required" in msg.lower())
+            if log:
+                log(f"收藏第 {page_no} 页第 {attempt} 次失败：{type(e).__name__}: {msg[:100]}")
+            time.sleep(min(1.5 * attempt, 5))
+            try:
+                if relogin_lock is not None:
+                    with relogin_lock:
+                        if need_login or attempt >= 2:
+                            option.login_with_option_auth(force=True)
+                            client = option.new_jm_client()
+                elif need_login or attempt >= 2:
+                    option.login_with_option_auth(force=True)
+                    client = option.new_jm_client()
+            except Exception as le:
+                if log:
+                    log(f"    重新登录失败：{type(le).__name__}: {str(le)[:100]}")
+    raise last
+
+
+# ------------------------------------------------------------------ 下载引擎
+class DownloadStats:
+    __slots__ = ("images", "ok", "fail", "skip", "albums_done", "started")
+
+    def __init__(self):
+        self.images = 0
+        self.ok = 0
+        self.fail = 0
+        self.skip = 0
+        self.albums_done = 0
+        self.started = time.time()
+
+    @property
+    def elapsed(self):
+        return max(0.001, time.time() - self.started)
+
+
+def make_counting_downloader(on_image):
+    """异步下载器子类：统计已落盘图片数，并用全局信号量兜住所有部加起来的图片并发。"""
+    from jmcomic.jm_async_downloader import JmAsyncDownloader
+
+    class CountingDownloader(JmAsyncDownloader):
+        global_sem = None  # asyncio.Semaphore，运行前注入
+
+        async def _download_single_image(self, image):
+            sem = CountingDownloader.global_sem
+            if sem is None:
+                await super()._download_single_image(image)
+                return
+            async with sem:
+                await super()._download_single_image(image)
+
+        async def after_image(self, image, img_save_path):
+            await super().after_image(image, img_save_path)
+            try:
+                on_image()
+            except Exception:
+                pass
+
+    return CountingDownloader
+
+
+def _is_cancel_error(exc):
+    name = type(exc).__name__
+    if "Cancel" in name:
+        return True
+    text = str(exc).lower()
+    return "cancel" in text or "取消" in str(exc)
+
+
+async def _download_all(user, pwd, out_dir, targets, cfg, queue_, stop_event, stats):
+    """异步批量下载：album 级并发 + 全局图片并发 + 每部章节并发。
+
+    下载先落到 <输出>/.jm_staging/<相册ID>/<章节>/，整部下完后由 finalize_album_dir
+    整理成「漫画名/图片」或「漫画名/第N话/图片」，并写入下载记录。
+    """
+    album_workers = max(1, int(cfg.get("album_workers", 4)))
+    per_album_images = max(4, int(cfg.get("image_threads", 48)))
+    photo_threads = max(1, int(cfg.get("photo_threads", 8)))
+    global_images = min(256, per_album_images * album_workers)
+    suffix = cfg.get("suffix", ".png")
+    skip_exist = bool(cfg.get("skip_exist", True))
+    staging_root = os.path.join(out_dir, ".jm_staging")
+
+    option = build_option(user, pwd, staging_root, suffix=suffix,
+                          image_threads=per_album_images, photo_threads=photo_threads)
+    await option.login_with_option_auth_async()
+
+    total = len(targets)
+    album_sem = asyncio.Semaphore(album_workers)
+    CountingDownloader = make_counting_downloader(lambda: _bump(stats, queue_))
+    CountingDownloader.global_sem = asyncio.Semaphore(global_images)
+    control = DownloadControl()
+
+    async def watch_stop():
+        while not stop_event.is_set():
+            await asyncio.sleep(0.25)
+        control.cancel("user stopped")
+
+    watcher = asyncio.create_task(watch_stop())
+
+    def skipped_already(aid):
+        rec = load_records().get(str(aid)) or {}
+        return album_has_images(rec.get("dir") or os.path.join(out_dir, str(aid)))
+
+    async def one(idx, aid, title):
+        aid = str(aid)
+        if stop_event.is_set():
+            return
+        if skip_exist and await asyncio.to_thread(skipped_already, aid):
+            stats.skip += 1
+            stats.albums_done += 1
+            queue_.put(("dl_album", (idx, aid, title, "skip", 0)))
+            return
+        async with album_sem:
+            if stop_event.is_set():
+                return
+            queue_.put(("log", f"[{idx}/{total}] 开始 {aid} {title[:46]}"))
+            for attempt in range(1, 4):
+                if stop_event.is_set():
+                    return
+                t_one = time.time()
+                try:
+                    res = await option.download_album_async(aid, downloader=CountingDownloader,
+                                                            login=False, control=control)
+                    album = getattr(res, "detail", None)
+                    album_name = getattr(album, "name", "") or title
+                    info = await asyncio.to_thread(
+                        finalize_album_dir, staging_root, out_dir, aid, album_name, title)
+                    n = int(info["images"]) if info else 0
+                    rec = await asyncio.to_thread(
+                        add_record, aid, album_name,
+                        info["dir"] if info else "", info["chapters"] if info else 0, n, user)
+                    stats.ok += 1
+                    stats.albums_done += 1
+                    cost = time.time() - t_one
+                    queue_.put(("log", f"[{idx}/{total}] 完成 {aid} {n} 张，"
+                                       f"{info['chapters'] if info else 1} 话，用时 {cost:.1f}s"))
+                    queue_.put(("dl_album", (idx, aid, title, "ok", n)))
+                    queue_.put(("dl_record", rec))
+                    return
+                except Exception as e:
+                    if _is_cancel_error(e) or stop_event.is_set():
+                        queue_.put(("log", f"[{idx}/{total}] 已停止 {aid}"))
+                        return
+                    queue_.put(("log", f"[{idx}/{total}] 第 {attempt} 次失败 {aid}: {type(e).__name__}: {str(e)[:120]}"))
+                    await asyncio.sleep(min(2 * attempt, 6))
+                    try:
+                        await option.login_with_option_auth_async(force=True)
+                    except Exception:
+                        pass
+            stats.fail += 1
+            stats.albums_done += 1
+            queue_.put(("log", f"[{idx}/{total}] 放弃 {aid} {title[:40]}"))
+            queue_.put(("dl_album", (idx, aid, title, "fail", 0)))
+
+    try:
+        await asyncio.gather(*[one(i, aid, title) for i, (aid, title) in enumerate(targets, 1)])
+    finally:
+        watcher.cancel()
+
+
+def _bump(stats, queue_):
+    stats.images += 1
+    if stats.images % 5 == 0:
+        queue_.put(("dl_tick", (stats.images, stats.elapsed)))
+
+
+def run_download_batch(user, pwd, out_dir, targets, cfg, queue_, stop_event):
+    """供后台线程调用：跑完整个 asyncio 流程并回传汇总。"""
+    stats = DownloadStats()
+    try:
+        asyncio.run(_download_all(user, pwd, out_dir, targets, cfg, queue_, stop_event, stats))
+        err = None
+    except Exception:
+        err = traceback.format_exc(limit=4)
+        queue_.put(("log", "下载任务异常：\n" + err))
+    queue_.put(("dl_done", (stats.ok, stats.fail, stats.skip, stats.images, stats.elapsed)))
+    return stats
+
+
+# ------------------------------------------------------------------ 主程序
+class App(tk.Tk):
+    def report_callback_exception(self, exc, val, tb):      # noqa: N802 (Tk 回调签名)
+        """任何界面回调里的异常都不再静默：写 crash.log，界面继续可用。"""
+        try:
+            text = "".join(traceback.format_exception(exc, val, tb))
+            with open(os.path.join(app_dir(), "crash.log"), "a", encoding="utf-8") as fh:
+                fh.write("\n[%s]\n%s\n" % (time.strftime("%Y-%m-%d %H:%M:%S"), text))
+            self.log("界面异常（已记录到 crash.log）：%s: %s" % (getattr(exc, "__name__", exc), val))
+        except Exception:
+            pass
+
+    def __init__(self):
+        super().__init__()
+        self.title(f"{APP_NAME} v{APP_VERSION}")
+        self.geometry("1180x720")
+        self.minsize(960, 600)
+
+        self.cfg = load_config()
+        self.queue = queue.Queue()
+        self.option = None
+        self.client = None
+        self.user = ""
+        self.password = ""
+        self.fav_raw = []
+        self.fav_items = []
+        self.checked = set()
+        self.view_items = []
+        self.records = load_records()
+        self.busy = False
+        self.stop_event = threading.Event()
+        self.done_cache = {}
+        self._settings_win = None
+        self._records_win = None
+        self._log_visible = False
+        self._prog_value = 0
+        self._prog_max = 1
+        self.detail_aid = ""
+        self._detail_loaded = False
+        self.offline_demo = False
+        self._closing = False
+
+        self._setup_style()
+        self._setup_logging()
+
+        self.container = ttk.Frame(self)
+        self.container.pack(fill="both", expand=True)
+        self.login_frame = self._build_login_frame()
+        try:
+            self.main_frame = self._build_main_frame()
+        except Exception:
+            # 兜底：主界面构建失败（例如 config 里存了有问题的视图状态）也要能打开
+            _crash_dump("build_main_frame")
+            self.cfg["view_mode"] = "list"
+            self.grid_var = tk.BooleanVar(value=False)
+            self.main_frame = self._build_main_frame()
+        self._show_login()
+
+        self.bind("<Destroy>", lambda e: setattr(self, "_closing", True), add="+")
+        self.after(120, self._pump)
+
+    # ---------------------------------------------------------- 样式 / 日志
+    def _setup_style(self):
+        style = ttk.Style(self)
+        try:
+            style.theme_use("vista")
+        except Exception:
+            pass
+        base = ("Microsoft YaHei UI", 9)
+        style.configure(".", font=base)
+        style.configure("Title.TLabel", font=("Microsoft YaHei UI", 16, "bold"))
+        style.configure("Sub.TLabel", foreground="#666666")
+        style.configure("Strong.TLabel", font=("Microsoft YaHei UI", 9, "bold"))
+        style.configure("Accent.TButton", font=("Microsoft YaHei UI", 9, "bold"))
+        style.configure("Treeview", font=base, rowheight=24)
+        style.configure("Treeview.Heading", font=("Microsoft YaHei UI", 9, "bold"))
+        try:
+            style.configure("Dl.Horizontal.TProgressbar", thickness=10, troughcolor="#e6e6e6")
+        except Exception:
+            pass
+
+    def _setup_logging(self):
+        root = logging.getLogger()
+        for h in list(root.handlers):
+            root.removeHandler(h)
+        root.addHandler(QueueLogHandler(self.queue))
+        root.setLevel(logging.INFO)
+
+    # ---------------------------------------------------------- 登录页
+    def _build_login_frame(self):
+        f = ttk.Frame(self.container, padding=40)
+        box = ttk.Frame(f)
+        box.place(relx=0.5, rely=0.42, anchor="center")
+
+        ttk.Label(box, text=APP_NAME, style="Title.TLabel").grid(row=0, column=0, columnspan=2, sticky="w")
+        ttk.Label(box, text=f"v{APP_VERSION} · 输入自己的 JM 账号即可下载本人收藏，账号资料仅保存在本机",
+                  style="Sub.TLabel").grid(row=1, column=0, columnspan=2, sticky="w", pady=(4, 22))
+
+        ttk.Label(box, text="账号").grid(row=2, column=0, sticky="e", padx=(0, 10), pady=6)
+        self.user_var = tk.StringVar()
+        self.user_combo = ttk.Combobox(box, textvariable=self.user_var, width=30)
+        self.user_combo.grid(row=2, column=1, sticky="w", pady=6)
+
+        ttk.Label(box, text="密码").grid(row=3, column=0, sticky="e", padx=(0, 10), pady=6)
+        self.pwd_var = tk.StringVar()
+        self.pwd_entry = ttk.Entry(box, textvariable=self.pwd_var, width=32, show="*")
+        self.pwd_entry.grid(row=3, column=1, sticky="w", pady=6)
+
+        opt = ttk.Frame(box)
+        opt.grid(row=4, column=1, sticky="w", pady=(2, 14))
+        self.remember_var = tk.BooleanVar(value=True)
+        ttk.Checkbutton(opt, text="记住本机", variable=self.remember_var).pack(side="left")
+        self.show_pwd_var = tk.BooleanVar(value=False)
+        ttk.Checkbutton(opt, text="显示密码", variable=self.show_pwd_var,
+                        command=self._toggle_pwd).pack(side="left", padx=(14, 0))
+
+        self.login_btn = ttk.Button(box, text="登 录", width=32, style="Accent.TButton", command=self.do_login)
+        self.login_btn.grid(row=5, column=1, sticky="w")
+        self.user_combo.bind("<<ComboboxSelected>>", self._on_pick_account)
+        self.pwd_entry.bind("<Return>", lambda e: self.do_login())
+
+        self.login_status = ttk.Label(box, text="", style="Sub.TLabel", wraplength=420)
+        self.login_status.grid(row=6, column=0, columnspan=2, sticky="w", pady=(14, 0))
+
+        self._refresh_accounts()
+        self.user_combo.focus_set()
+        return f
+
+    def _toggle_pwd(self):
+        self.pwd_entry.configure(show="" if self.show_pwd_var.get() else "*")
+
+    def _refresh_accounts(self):
+        names = [a.get("username", "") for a in self.cfg.get("accounts", []) if a.get("username")]
+        self.user_combo.configure(values=names)
+        last = self.cfg.get("last_user", "")
+        if last and not self.user_var.get():
+            self.user_var.set(last)
+            self._on_pick_account()
+
+    def _on_pick_account(self, _evt=None):
+        name = self.user_var.get().strip()
+        for a in self.cfg.get("accounts", []):
+            if a.get("username") == name and a.get("password"):
+                self.pwd_var.set(_unmask(a["password"]))
+                return
+        self.pwd_var.set("")
+
+    def _show_login(self):
+        self.main_frame.pack_forget()
+        self.login_frame.pack(fill="both", expand=True)
+
+    def _show_main(self):
+        self.login_frame.pack_forget()
+        self.main_frame.pack(fill="both", expand=True)
+
+    # ---------------------------------------------------------- 登录动作
+    def do_login(self):
+        user = self.user_var.get().strip()
+        pwd = self.pwd_var.get()
+        if not user or not pwd:
+            self.login_status.configure(text="请填写账号和密码")
+            return
+        self.login_btn.configure(state="disabled", text="登录中…")
+        self.login_status.configure(text="正在登录，请稍候…")
+        threading.Thread(target=self._login_worker, args=(user, pwd), daemon=True).start()
+
+    def _login_worker(self, user, pwd):
+        try:
+            option = self._make_option(user, pwd)
+            # 用 option.auth 登录：cookie 会写回 option，后续 new_jm_client 自动带上，
+            # 换域名也不会丢登录态（直接 client.login 会因域名切换而 401）
+            option.login_with_option_auth(force=True)
+            client = option.new_jm_client()
+            page, client = fetch_favorites_page(
+                option, client, 1, tries=4,
+                log=lambda m: self.queue.put(("log", m)))
+            self.queue.put(("login_ok", (user, pwd, option, client, page.total)))
+        except Exception as e:
+            self.queue.put(("login_fail", f"{type(e).__name__}: {e}"))
+
+    def _make_option(self, user, pwd):
+        out_dir = self.cfg.get("out_dir") or os.path.join(app_dir(), "downloads")
+        return build_option(
+            user, pwd, out_dir,
+            suffix=self.cfg.get("suffix", ".png"),
+            image_threads=max(4, int(self.cfg.get("image_threads", 48))),
+            photo_threads=max(1, int(self.cfg.get("photo_threads", 8))),
+        )
+
+    def _on_login_ok(self, payload):
+        user, pwd, option, client, total = payload
+        self.user, self.password, self.option, self.client = user, pwd, option, client
+        self.login_btn.configure(state="normal", text="登 录")
+        self.login_status.configure(text="")
+        self._remember_account(user, pwd)
+        self.records = load_records()
+        self.done_cache = {}
+        self.account_label.configure(text=f"账号：{user}")
+        self._update_out_label()
+        self._show_main()
+        self.log(f"登录成功：{user}，收藏 {total} 部")
+        self.refresh_favorites()
+
+    def _remember_account(self, user, pwd):
+        accounts = [a for a in self.cfg.get("accounts", []) if a.get("username") != user]
+        if self.remember_var.get():
+            accounts.insert(0, {"username": user, "password": _mask(pwd)})
+        else:
+            accounts.insert(0, {"username": user, "password": ""})
+        self.cfg["accounts"] = accounts[:10]
+        self.cfg["last_user"] = user
+        save_config(self.cfg)
+        self._refresh_accounts()
+
+    # ---------------------------------------------------------- 主界面
+    def _build_main_frame(self):
+        f = ttk.Frame(self.container, padding=(12, 10))
+
+        # —— 顶栏：账号信息 + 全局动作
+        top = ttk.Frame(f)
+        top.pack(fill="x")
+        self.account_label = ttk.Label(top, text="账号：-", style="Strong.TLabel")
+        self.account_label.pack(side="left")
+        self.out_label = ttk.Label(top, text="", style="Sub.TLabel")
+        self.out_label.pack(side="left", padx=(14, 0))
+        ttk.Button(top, text="切换账号", width=9, command=self.logout).pack(side="right", padx=(6, 0))
+        ttk.Button(top, text="设置", width=7, command=self.open_settings).pack(side="right", padx=(6, 0))
+        ttk.Button(top, text="记录", width=7, command=self.open_records).pack(side="right", padx=(6, 0))
+        ttk.Button(top, text="刷新收藏", width=9, command=self.refresh_favorites).pack(side="right")
+
+        # —— 工具行：搜索 / 分类 / 勾选 / 快捷下载
+        bar = ttk.Frame(f)
+        bar.pack(fill="x", pady=(9, 6))
+        ttk.Label(bar, text="搜索").pack(side="left")
+        self.search_var = tk.StringVar()
+        self.search_entry = ttk.Entry(bar, textvariable=self.search_var, width=26)
+        self.search_entry.pack(side="left", padx=(4, 10))
+        self.search_var.trace_add("write", lambda *_: self.refresh_view())
+
+        self.cat_var = tk.StringVar(value=CATEGORY_ALL)
+        self.cat_combo = ttk.Combobox(bar, textvariable=self.cat_var, width=10, state="readonly",
+                                      values=[CATEGORY_ALL])
+        self.cat_combo.pack(side="left")
+        self.cat_combo.bind("<<ComboboxSelected>>", lambda e: self.refresh_view())
+
+        ttk.Label(bar, text="排序").pack(side="left", padx=(8, 2))
+        self.sort_var = tk.StringVar(value=self.cfg.get("sort_mode") or SORT_TIME_DESC)
+        self.sort_combo = ttk.Combobox(bar, textvariable=self.sort_var, width=9, state="readonly",
+                                       values=SORT_MODES)
+        self.sort_combo.pack(side="left")
+        self.sort_combo.bind("<<ComboboxSelected>>", lambda e: self._on_sort_change())
+
+        ttk.Button(bar, text="全选", width=6, command=self.check_all_view).pack(side="left", padx=(10, 2))
+        ttk.Button(bar, text="清空", width=6, command=self.clear_checked).pack(side="left", padx=2)
+
+        self.only_new = tk.BooleanVar(value=bool(self.cfg.get("only_new", False)))
+        ttk.Checkbutton(bar, text="只看未下载", variable=self.only_new,
+                        command=self._toggle_only_new).pack(side="left", padx=(10, 0))
+
+        # 视图切换（封面宫格 / 详情侧栏）
+        self.grid_var = tk.BooleanVar(value=str(self.cfg.get("view_mode") or "list") == "grid")
+        self.grid_chk = ttk.Checkbutton(bar, text="封面", style="Toolbutton",
+                                        variable=self.grid_var, command=self._on_grid_chk)
+        self.grid_chk.pack(side="right", padx=(10, 0))
+        self.side_var = tk.BooleanVar(value=False)
+        self.side_chk = ttk.Checkbutton(bar, text="详情", style="Toolbutton",
+                                        variable=self.side_var, command=self._on_side_chk)
+        self.side_chk.pack(side="right", padx=(4, 0))
+
+        # 快捷下载放右侧，和「下载」按钮同一视觉区
+        ttk.Button(bar, text="下载", width=7, style="Accent.TButton",
+                   command=self.download_by_text).pack(side="right", padx=(4, 12))
+        self.quick_var = tk.StringVar()
+        qe = ttk.Entry(bar, textvariable=self.quick_var, width=14)
+        qe.pack(side="right", padx=(6, 0))
+        qe.bind("<Return>", lambda e: self.download_by_text())
+        ttk.Label(bar, text="序号/ID", style="Sub.TLabel").pack(side="right")
+
+        # —— 中部：列表/宫格 + 右侧详情侧栏
+        mid = ttk.Frame(f)
+        mid.pack(fill="both", expand=True)
+        self.sidebar = self._build_sidebar(mid)     # 默认不 pack，即默认关闭
+        table_wrap = ttk.Frame(mid)
+        table_wrap.pack(side="left", fill="both", expand=True)
+        self.table_wrap = table_wrap
+        cols = ("n", "id", "title", "author", "cat", "state")
+        self.list_frame = ttk.Frame(table_wrap)
+        self.list_frame.pack(fill="both", expand=True)
+        self.tree = ttk.Treeview(self.list_frame, columns=cols, show="headings", selectmode="extended")
+        heads = {"n": ("选 / 序号", 88), "id": ("相册ID", 96), "title": ("标题", 560),
+                 "author": ("作者", 140), "cat": ("分类", 72), "state": ("状态", 76)}
+        for c in cols:
+            text, width = heads[c]
+            self.tree.heading(c, text=text)
+            anchor = "center" if c in ("n", "id", "cat", "state") else "w"
+            self.tree.column(c, width=width, anchor=anchor, stretch=(c == "title"))
+        vsb = ttk.Scrollbar(self.list_frame, orient="vertical", command=self.tree.yview)
+        hsb = ttk.Scrollbar(self.list_frame, orient="horizontal", command=self.tree.xview)
+        self.tree.configure(yscrollcommand=vsb.set, xscrollcommand=hsb.set)
+        vsb.pack(side="right", fill="y")
+        hsb.pack(side="bottom", fill="x")
+        self.tree.pack(side="left", fill="both", expand=True)
+        self.tree.bind("<Button-1>", self._on_tree_click)
+        self.tree.bind("<Button-3>", self._on_tree_right)
+        self.tree.bind("<space>", self._on_space)
+        self.tree.bind("<Double-1>", self._on_tree_double)
+        self.tree.bind("<<TreeviewSelect>>", self._on_tree_select)
+        self.tree.tag_configure("odd", background="#fafafa")
+        self.tree.tag_configure("done", foreground="#888888")
+
+        # 封面宫格视图（与列表互斥显示）；是否显示留到界面搭完再判断
+        self._build_grid(table_wrap)
+
+        # —— 底部：进度 + 状态 + 动作
+        bottom = ttk.Frame(f)
+        bottom.pack(fill="x", pady=(8, 0))
+
+        self.progress = tk.Canvas(bottom, height=8, bd=0, highlightthickness=0, bg="#e9e9e9")
+        self.progress.pack(fill="x")
+        self._prog_bar = self.progress.create_rectangle(0, 0, 0, 8, fill="#2f8f4e", width=0)
+        self.progress.bind("<Configure>", lambda e: self._draw_progress())
+        line = ttk.Frame(bottom)
+        line.pack(fill="x", pady=(6, 0))
+        self.status_label = ttk.Label(line, text="就绪", style="Sub.TLabel")
+        self.status_label.pack(side="left")
+        self.count_label = ttk.Label(line, text="", style="Sub.TLabel")
+        self.count_label.pack(side="left", padx=(14, 0))
+        self.grid_hint = ttk.Label(line, style="Sub.TLabel",
+                                   text="单击 = 详情 · Ctrl+单击 = 勾选 · Shift+单击 = 连续勾选")
+        ttk.Button(line, text="日志", width=6, command=self.toggle_log).pack(side="right", padx=(6, 0))
+        self.more_btn = ttk.Menubutton(line, text="更多", width=6)
+        more = tk.Menu(self.more_btn, tearoff=False)
+        more.add_command(label="导出收藏列表…", command=self.export_list)
+        more.add_command(label="打开下载目录", command=self.open_out_dir)
+        more.add_separator()
+        more.add_command(label="使用说明", command=self.show_help)
+        self.more_btn["menu"] = more
+        self.more_btn.pack(side="right", padx=(6, 0))
+        self.stop_btn = ttk.Button(line, text="停止", width=7, state="disabled", command=self.stop_download)
+        self.stop_btn.pack(side="right", padx=(6, 0))
+        self.dl_btn = ttk.Button(line, text="下载所选", width=12, style="Accent.TButton",
+                                 command=self.download_checked)
+        self.dl_btn.pack(side="right")
+
+        # —— 可折叠日志
+        self.log_wrap = ttk.Frame(f)
+        self.log_head = ttk.Frame(self.log_wrap)
+        self.log_head.pack(fill="x")
+        ttk.Label(self.log_head, text="运行日志", style="Sub.TLabel").pack(side="left")
+        ttk.Button(self.log_head, text="清空", width=5, command=self.clear_log).pack(side="right")
+        self.log_text = tk.Text(self.log_wrap, height=7, wrap="none", font=("Consolas", 9))
+        lsb = ttk.Scrollbar(self.log_wrap, orient="vertical", command=self.log_text.yview)
+        self.log_text.configure(yscrollcommand=lsb.set, state="disabled")
+        self.log_text.pack(side="left", fill="both", expand=True, pady=(4, 0))
+        lsb.pack(side="right", fill="y", pady=(4, 0))
+
+        if self.grid_var.get():          # 上次退出时是封面视图，直接恢复
+            self.list_frame.pack_forget()
+            self.grid_frame.pack(fill="both", expand=True)
+            self.grid_hint.pack(side="right", padx=(0, 10))
+            self.after(60, self._grid_layout)
+
+        return f
+
+    def _update_out_label(self):
+        self.out_label.configure(text=f"输出：{self.cfg.get('out_dir')}")
+
+    # ---------------------------------------------------------- 详情侧栏
+    def _build_sidebar(self, parent):
+        box = ttk.Frame(parent, width=300, padding=(10, 6, 6, 6))
+        box.pack_propagate(False)
+
+        head = ttk.Frame(box)
+        head.pack(fill="x")
+        ttk.Label(head, text="漫画详情", style="Strong.TLabel").pack(side="left")
+        ttk.Button(head, text="✕", width=3,
+                   command=lambda: self._toggle_sidebar(False)).pack(side="right")
+
+        self.detail_title = ttk.Label(box, text="在列表或封面中点选一部漫画",
+                                      wraplength=278, justify="left", style="Strong.TLabel")
+        self.detail_title.pack(fill="x", pady=(6, 6))
+
+        cover_box = tk.Frame(box, bg="#ffffff", width=COVER_BIG[0], height=COVER_BIG[1])
+        cover_box.pack(fill="x")
+        cover_box.pack_propagate(False)
+        self.detail_cover = tk.Label(cover_box, bg="#ffffff", fg="#c0c0c0", text="封面")
+        self.detail_cover.pack(fill="both", expand=True)
+        self._detail_cover_img = None
+
+        meta_wrap = ttk.Frame(box)
+        meta_wrap.pack(fill="both", expand=True, pady=(8, 6))
+        self.detail_text = tk.Text(meta_wrap, wrap="word", width=10, height=10, bd=0,
+                                   highlightthickness=0, font=("Microsoft YaHei UI", 9),
+                                   spacing1=1, spacing3=3, background="#ffffff")
+        dsb = ttk.Scrollbar(meta_wrap, orient="vertical", command=self.detail_text.yview)
+        self.detail_text.configure(yscrollcommand=dsb.set, state="disabled")
+        dsb.pack(side="right", fill="y")
+        self.detail_text.pack(side="left", fill="both", expand=True)
+        self.detail_text.tag_configure("k", foreground="#7a7a7a")
+        self.detail_text.tag_configure("h", font=("Microsoft YaHei UI", 9, "bold"))
+        self.detail_text.tag_configure("ok", foreground="#2f8f4e")
+        self.detail_text.tag_configure("warn", foreground="#b06a00")
+
+        act = ttk.Frame(box)
+        act.pack(fill="x")
+        ttk.Button(act, text="下载这一部", style="Accent.TButton",
+                   command=self._download_detail).pack(side="left")
+        ttk.Button(act, text="打开文件夹",
+                   command=self._open_detail_dir).pack(side="left", padx=(6, 0))
+        return box
+
+    def _on_side_chk(self):
+        # 勾选框的变量在 command 之前已经被 Tk 翻转，这里直接按变量当前值应用
+        self._toggle_sidebar(self.side_var.get())
+
+    def _on_grid_chk(self):
+        self._toggle_view(self.grid_var.get())
+
+    def _toggle_sidebar(self, force=None):
+        want = self.side_var.get() if force is None else bool(force)
+        self.side_var.set(want)
+        if want:
+            # before=table_wrap：让侧栏先拿到 300px，列表让位（否则被 Treeview 挤成一条）
+            self.sidebar.pack(side="right", fill="y", padx=(8, 0), before=self.table_wrap)
+            aid = self._current_aid()
+            if not aid and self.view_items:
+                aid = self.view_items[0][1]["album_id"]
+                if self.tree.exists(aid):
+                    self.tree.selection_set(aid)
+            if aid:
+                self._show_detail(aid)
+            else:
+                self._apply_detail("", {}, None)
+        else:
+            self.sidebar.pack_forget()
+        if getattr(self, "grid_frame", None) is not None and self.grid_var.get():
+            self.grid_canvas.update_idletasks()
+            self._grid_layout()
+            self.after(60, self._grid_layout)
+
+    def _current_aid(self):
+        sel = self.tree.selection() if hasattr(self, "tree") else ()
+        if sel:
+            return sel[0]
+        return getattr(self, "detail_aid", "")
+
+    def _item_of(self, aid):
+        for it in self.fav_items:
+            if it["album_id"] == aid:
+                return it
+        return None
+
+    def _show_detail(self, aid):
+        aid = str(aid or "")
+        if not aid:
+            return
+        if aid == getattr(self, "detail_aid", "") and (
+                getattr(self, "_detail_loaded", False) or getattr(self, "_detail_loading", False)):
+            return
+        self.detail_aid = aid
+        self._detail_loaded = False
+        self._detail_loading = False
+        self._repaint_cells()          # 换选中部：更新宫格里的蓝色「当前」描边
+        it = self._item_of(aid) or {}
+        title = it.get("title") or aid
+        if len(title) > 52:
+            title = title[:51] + "…"
+        self.detail_title.configure(text=title)
+        self._apply_detail(aid, {
+            "id": aid, "name": title, "authors": it.get("author", ""),
+            "tags": it.get("tags", ""), "pages": "", "episodes": "",
+            "desc": "", "loading": True,
+        }, None, keep_cover=True)
+        if not self.offline_demo:
+            self._detail_loading = True
+            threading.Thread(target=self._detail_worker, args=(aid,), daemon=True).start()
+
+    def _detail_worker(self, aid):
+        try:
+            if not self.option:
+                raise RuntimeError("未登录")
+            cli = self.option.new_jm_client()
+            detail = cli.get_album_detail(aid)
+            d = album_detail_dict(detail)
+            cover_file = None
+            try:
+                cover_file = fetch_cover(cli, aid, "")
+            except Exception:
+                cover_file = None
+            self.queue.put(("detail", (aid, d, cover_file)))
+        except Exception as e:
+            self.queue.put(("detail_fail", (aid, f"{type(e).__name__}: {e}")))
+
+    def _apply_detail(self, aid, d, cover_file=None, keep_cover=False):
+        d = d or {}
+        if aid:
+            it = self._item_of(aid) or {}
+            title = d.get("name") or it.get("title") or aid
+            self.detail_title.configure(text=title)
+        t = self.detail_text
+        t.configure(state="normal")
+        t.delete("1.0", "end")
+
+        def kv(k, v):
+            if v in (None, "", 0) and k not in ("相册ID",):
+                return
+            t.insert("end", f"{k}　", "k")
+            t.insert("end", f"{v}\n")
+
+        kv("相册ID", aid or "-")
+        kv("作者", d.get("authors"))
+        kv("分类", (self._item_of(aid) or {}).get("category"))
+        pages = d.get("pages")
+        episodes = d.get("episodes")
+        if pages or episodes:
+            kv("页数 / 话数", f"{pages or '-'} 页 · {episodes or 1} 话")
+        stat = []
+        if d.get("views"):
+            stat.append(f"浏览 {d['views']}")
+        if d.get("likes"):
+            stat.append(f"点赞 {d['likes']}")
+        if d.get("comments"):
+            stat.append(f"评论 {d['comments']}")
+        if stat:
+            kv("热度", " · ".join(stat))
+        if d.get("pub"):
+            kv("上传日期", d.get("pub"))
+        if d.get("works"):
+            kv("作品", d.get("works"))
+        if d.get("actors"):
+            kv("角色", d.get("actors"))
+
+        if aid:
+            done = self._is_done(aid)
+            t.insert("end", "状态　", "k")
+            t.insert("end", "已下载\n" if done else "未下载\n", "ok" if done else "warn")
+        if d.get("tags"):
+            t.insert("end", "\n标签\n", "h")
+            t.insert("end", d["tags"] + "\n")
+        if d.get("desc"):
+            t.insert("end", "\n简介\n", "h")
+            t.insert("end", d["desc"] + "\n")
+        if d.get("loading"):
+            t.insert("end", "\n正在加载详情…\n", "k")
+        if d.get("error"):
+            t.insert("end", f"\n详情加载失败：{d['error']}\n", "warn")
+        t.configure(state="disabled")
+
+        if cover_file and os.path.exists(cover_file):
+            try:
+                im = Image.open(cover_file)
+                im = im.convert("RGB")
+                im.thumbnail(COVER_BIG)
+                self._detail_cover_img = ImageTk.PhotoImage(im)
+                self.detail_cover.configure(image=self._detail_cover_img, text="")
+            except Exception:
+                if not keep_cover:
+                    self.detail_cover.configure(image="", text="封面加载失败")
+
+    def _download_detail(self):
+        aid = getattr(self, "detail_aid", "")
+        if not aid:
+            return
+        self._start_download([(aid, self._title_of(aid))])
+
+    def _open_detail_dir(self):
+        aid = getattr(self, "detail_aid", "")
+        if aid:
+            self._open_album_dir(aid)
+
+    def _on_tree_select(self, event=None):
+        if not self.side_var.get():
+            return
+        sel = self.tree.selection()
+        if sel:
+            self._show_detail(sel[0])
+
+    # ---------------------------------------------------------- 封面宫格视图
+    def _build_grid(self, parent):
+        self.grid_frame = ttk.Frame(parent)
+        self.grid_canvas = tk.Canvas(self.grid_frame, bd=0, highlightthickness=0, bg="#ffffff")
+        gsb = ttk.Scrollbar(self.grid_frame, orient="vertical", command=self.grid_canvas.yview)
+        self.grid_canvas.configure(yscrollcommand=gsb.set)
+        gsb.pack(side="right", fill="y")
+        self.grid_canvas.pack(side="left", fill="both", expand=True)
+        self.grid_inner = tk.Frame(self.grid_canvas, bg="#ffffff")
+        self.grid_canvas.create_window(0, 0, window=self.grid_inner, anchor="nw")
+        self.grid_canvas.bind("<Configure>", lambda e: self._grid_layout())
+        self.grid_canvas.bind("<MouseWheel>", self._grid_wheel)
+        self.grid_inner.bind("<MouseWheel>", self._grid_wheel)
+        self._grid_cols = 4
+        self._grid_anchor = ""
+        self._cells = []
+        self._thumb_cache = {}
+        self._thumb_pending = set()
+        self._thumb_q = queue.Queue()
+        self._thumb_workers = []
+
+    def _toggle_view(self, force=None):
+        grid = self.grid_var.get() if force is None else bool(force)
+        self.grid_var.set(grid)
+        self.cfg["view_mode"] = "grid" if grid else "list"
+        hint = getattr(self, "grid_hint", None)
+        if grid:
+            self.list_frame.pack_forget()
+            self.grid_frame.pack(fill="both", expand=True)
+            if hint is not None:
+                hint.pack(side="right", padx=(0, 10))
+            self.grid_canvas.update_idletasks()
+            self._grid_layout()
+        else:
+            if hint is not None:
+                hint.pack_forget()
+            self.grid_frame.pack_forget()
+            self.list_frame.pack(fill="both", expand=True)
+            self.refresh_view()
+
+    def _grid_wheel(self, event):
+        if not self.grid_var.get():
+            return
+        step = -1 if event.delta > 0 else 1
+        self.grid_canvas.yview_scroll(step * 3, "units")
+        self.after(15, self._grid_render)
+
+    def _grid_layout(self, *_):
+        if not getattr(self, "grid_frame", None) or not self.grid_var.get():
+            return
+        self._grid_render()
+
+    def _make_cell(self):
+        fr = tk.Frame(self.grid_inner, bg="#ffffff", highlightthickness=1,
+                      highlightbackground="#ffffff")
+        box = tk.Frame(fr, bg="#f2f2f2", width=THUMB_SIZE[0], height=THUMB_SIZE[1])
+        box.pack(pady=(3, 0))
+        box.pack_propagate(False)          # 固定像素尺寸，占位文字不会把格子撑变形
+        img = tk.Label(box, bg="#f2f2f2", fg="#b0b0b0", bd=0, text="")
+        img.pack(fill="both", expand=True)
+        name = tk.Label(fr, bg="#ffffff", fg="#333333", wraplength=CELL_W - 18, justify="center",
+                        font=("Microsoft YaHei UI", 8))
+        name.pack(fill="x", padx=3, pady=(2, 0))
+        cell = {"frame": fr, "box": box, "img": img, "name": name, "aid": ""}
+        for w in (fr, box, img, name):
+            w.bind("<Button-1>", lambda e, c=cell: self._cell_click(c, e))
+            w.bind("<Button-3>", lambda e, c=cell: self._cell_right(e, c))
+            w.bind("<MouseWheel>", self._grid_wheel)
+        return cell
+
+    def _grid_render(self):
+        if not self.grid_var.get():
+            return
+        items = getattr(self, "view_items", [])
+        # 每次渲染都按当前画布宽度重算列数与内容高度，侧栏开关/窗口缩放后自动纠正
+        w = max(200, self.grid_canvas.winfo_width())
+        cols = max(1, int((w - 16) // CELL_W))
+        self._grid_cols = cols
+        rows_total = (len(items) + cols - 1) // max(1, cols)
+        inner_h = max(1, rows_total * CELL_H + 10)
+        if (getattr(self, "_grid_w", 0), getattr(self, "_grid_h", 0)) != (w, inner_h):
+            self._grid_w, self._grid_h = w, inner_h
+            self.grid_inner.configure(width=w, height=inner_h)
+            self.grid_canvas.configure(scrollregion=(0, 0, w, inner_h))
+        try:
+            top = self.grid_canvas.canvasy(0)
+            h = max(1, self.grid_canvas.winfo_height())
+        except Exception:
+            top, h = 0, 600
+        total_rows = (len(items) + cols - 1) // max(1, cols)
+        row0 = max(0, int(top // CELL_H))
+        row1 = min(total_rows, row0 + int(h // CELL_H) + 2)
+        need = max(1, (row1 - row0) * cols)
+        while len(self._cells) < need:
+            self._cells.append(self._make_cell())
+
+        k = 0
+        for r in range(row0, row1):
+            for c in range(cols):
+                idx = r * cols + c
+                if k >= len(self._cells):
+                    break
+                cell = self._cells[k]
+                k += 1
+                if idx >= len(items):
+                    cell["frame"].place_forget()
+                    cell["aid"] = ""
+                    continue
+                aid, it = items[idx][1]["album_id"], items[idx][1]
+                cell["aid"] = aid
+                cell["item"] = it
+                cell["frame"].place(x=8 + c * CELL_W, y=4 + r * CELL_H,
+                                    width=CELL_W - 8, height=CELL_H - 8)
+                self._fill_cell(cell, aid, it)
+        for cell in self._cells[k:]:
+            cell["frame"].place_forget()
+
+    def _fill_cell(self, cell, aid, it):
+        checked = aid in self.checked
+        done = self._is_done(aid)
+        title = it.get("title", "")
+        if len(title) > 34:
+            title = title[:33] + "…"
+        cell["name"].configure(text=("☑ " if checked else "") + title,
+                               fg="#8c8c8c" if done else "#333333")
+        if checked:
+            border = "#7fb98f"                       # 已勾选：绿框
+        elif aid == getattr(self, "detail_aid", ""):
+            border = "#8fb6e0"                       # 当前详情：蓝框
+        else:
+            border = "#ffffff"
+        cell["frame"].configure(highlightbackground=border)
+        photo = self._thumb_cache.get(aid)
+        if photo is not None:
+            cell["img"].configure(image=photo, text="")
+        else:
+            cell["img"].configure(image="", text="⋯")
+            self._request_thumb(aid)
+
+    def _request_thumb(self, aid):
+        if aid in self._thumb_cache or aid in self._thumb_pending:
+            return
+        if os.path.exists(cover_path(aid, "_3x4")):
+            self.queue.put(("thumb", aid))
+            return
+        self._thumb_pending.add(aid)
+        self._ensure_thumb_workers()
+        self._thumb_q.put(aid)
+
+    def _ensure_thumb_workers(self):
+        if self._thumb_workers:
+            return
+        n = max(1, min(8, int(self.cfg.get("cover_workers") or 4)))
+        for _ in range(n):
+            t = threading.Thread(target=self._thumb_worker, daemon=True)
+            t.start()
+            self._thumb_workers.append(t)
+
+    def _thumb_worker(self):
+        while not getattr(self, "_closing", False):
+            aid = self._thumb_q.get()
+            if aid is None:
+                return
+            try:
+                if not os.path.exists(cover_path(aid, "_3x4")):
+                    if not self.option:
+                        raise RuntimeError("未登录")
+                    fetch_cover(self.option.new_jm_client(), aid, "_3x4")
+                self.queue.put(("thumb", aid))
+            except Exception:
+                self.queue.put(("thumb_fail", aid))
+            finally:
+                self._thumb_pending.discard(aid)
+
+    def _load_thumb(self, aid):
+        if aid in self._thumb_cache:
+            self._grid_update_aid(aid)
+            return
+        p = cover_path(aid, "_3x4")
+        if not os.path.exists(p):
+            return
+        try:
+            im = Image.open(p).convert("RGB")
+        except Exception:
+            return
+        im.thumbnail(THUMB_SIZE)
+        canvas_img = Image.new("RGB", THUMB_SIZE, (242, 242, 242))
+        canvas_img.paste(im, ((THUMB_SIZE[0] - im.width) // 2, (THUMB_SIZE[1] - im.height) // 2))
+        try:
+            self._thumb_cache[aid] = ImageTk.PhotoImage(canvas_img)
+        except Exception:
+            return
+        if len(self._thumb_cache) > 220:      # 控制内存：丢最早的
+            for k in list(self._thumb_cache.keys())[:60]:
+                self._thumb_cache.pop(k, None)
+        self._grid_update_aid(aid)
+
+    def _grid_update_aid(self, aid):
+        for cell in self._cells:
+            if cell.get("aid") == aid:
+                photo = self._thumb_cache.get(aid)
+                if photo is not None:
+                    cell["img"].configure(image=photo, text="")
+
+    def _cell_click(self, cell, event=None):
+        """单击 = 打开详情；Ctrl+左键 = 勾选/取消这一部；Shift+左键 = 从上一部到这里整段勾选。"""
+        aid = cell.get("aid")
+        if not aid:
+            return
+        state = 0
+        if event is not None:
+            try:
+                state = int(event.state)
+            except Exception:
+                state = 0
+        ctrl = bool(state & 0x0004)          # Control
+        shift = bool(state & 0x0001)         # Shift
+        if ctrl or shift:
+            if shift:
+                self._check_range(aid)
+            else:
+                self.toggle_check(aid)
+            self._grid_anchor = aid
+            return
+        self._grid_anchor = aid
+        if not self.side_var.get():
+            self.detail_aid = aid
+            self._toggle_sidebar(True)
+        self._show_detail(aid)
+        self._repaint_cells([aid])
+
+    def _check_range(self, aid):
+        """Shift+左键：从锚点（上次点过的格子）到 aid 的整段加进勾选。"""
+        ids = [it["album_id"] for _i, it in self.view_items]
+        if aid not in ids:
+            return
+        j = ids.index(aid)
+        anchor = getattr(self, "_grid_anchor", "")
+        if not anchor or anchor not in ids:
+            self.checked.add(aid)
+            self._sync_check_marks([aid])
+            self._repaint_cells([aid])
+            self._update_counts()
+            return
+        i = ids.index(anchor)
+        lo, hi = (i, j) if i <= j else (j, i)
+        picked = ids[lo:hi + 1]
+        for x in picked:
+            self.checked.add(x)
+        self._sync_check_marks(picked)
+        self._repaint_cells(picked)
+        self._update_counts()
+
+    def _sync_check_marks(self, ids=None):
+        """把勾选状态同步到列表视图的「☐/☑」列（宫格里勾完切回列表也一致）。"""
+        for aid in (ids if ids is not None else list(self.checked)):
+            if self.tree.exists(aid):
+                vals = list(self.tree.item(aid, "values"))
+                parts = str(vals[0]).split(" ", 1)
+                mark = "☑" if aid in self.checked else "☐"
+                vals[0] = ("%s %s" % (mark, parts[1] if len(parts) > 1 else "")).strip()
+                self.tree.item(aid, values=vals)
+
+    def _repaint_cells(self, ids=None):
+        """只重画受影响的宫格格子（勾选/当前详情高亮），不重建、不重新解码缩略图。"""
+        if not getattr(self, "grid_frame", None) or not self.grid_var.get():
+            return
+        want = None if ids is None else set(ids)
+        for cell in self._cells:
+            aid = cell.get("aid")
+            if not aid or (want is not None and aid not in want):
+                continue
+            it = cell.get("item") or self._item_of(aid) or {"album_id": aid, "title": aid}
+            self._fill_cell(cell, aid, it)
+
+    def _cell_right(self, event, cell):
+        aid = cell.get("aid")
+        if not aid:
+            return
+        self._show_detail(aid) if self.side_var.get() else None
+        menu = tk.Menu(self, tearoff=False)
+        menu.add_command(label="查看详情", command=lambda: (self._toggle_sidebar(True), self._show_detail(aid)))
+        menu.add_command(label="下载这一部",
+                         command=lambda: self._start_download([(aid, self._title_of(aid))]))
+        menu.add_command(label="勾选 / 取消勾选", command=lambda: self.toggle_check(aid))
+        menu.add_command(label="下载所有勾选项", command=self.download_checked)
+        menu.add_separator()
+        menu.add_command(label="标记为已下载", command=lambda: self._mark_done([aid]))
+        menu.add_command(label="取消已下载标记", command=lambda: self._mark_undone([aid]))
+        menu.add_separator()
+        menu.add_command(label="打开文件夹", command=lambda: self._open_album_dir(aid))
+        menu.add_command(label="复制标题", command=lambda: self._copy(self._title_of(aid)))
+        menu.tk_popup(event.x_root, event.y_root)
+
+
+    def toggle_log(self, force=None):
+        want = (not self._log_visible) if force is None else bool(force)
+        self._log_visible = want
+        if want:
+            self.log_wrap.pack(fill="both", expand=False, pady=(8, 0))
+        else:
+            self.log_wrap.pack_forget()
+
+    def clear_log(self):
+        self.log_text.configure(state="normal")
+        self.log_text.delete("1.0", "end")
+        self.log_text.configure(state="disabled")
+
+    # ---------------------------------------------------------- 设置
+    def open_settings(self):
+        if self._settings_win is not None and self._settings_win.winfo_exists():
+            self._settings_win.lift()
+            self._settings_win.focus_set()
+            return
+        win = tk.Toplevel(self)
+        self._settings_win = win
+        win.title("设置")
+        win.transient(self)
+        win.resizable(False, False)
+
+        body = ttk.Frame(win, padding=16)
+        body.pack(fill="both", expand=True)
+
+        ttk.Label(body, text="下载目录").grid(row=0, column=0, sticky="e", padx=(0, 8), pady=6)
+        out_var = tk.StringVar(value=self.cfg.get("out_dir", ""))
+        ttk.Entry(body, textvariable=out_var, width=46).grid(row=0, column=1, sticky="w", pady=6)
+
+        def pick():
+            d = filedialog.askdirectory(title="选择下载目录", initialdir=out_var.get() or app_dir())
+            if d:
+                out_var.set(d)
+
+        ttk.Button(body, text="浏览…", width=8, command=pick).grid(row=0, column=2, padx=(6, 0), pady=6)
+
+        ttk.Label(body, text="图片格式").grid(row=1, column=0, sticky="e", padx=(0, 8), pady=6)
+        suffix_labels = [s[0] for s in SUFFIX_CHOICES]
+        cur = next((s[0] for s in SUFFIX_CHOICES if s[1] == self.cfg.get("suffix", ".png")), suffix_labels[0])
+        suffix_var = tk.StringVar(value=cur)
+        ttk.Combobox(body, textvariable=suffix_var, values=suffix_labels, state="readonly",
+                     width=26).grid(row=1, column=1, sticky="w", pady=6)
+
+        ttk.Label(body, text="同时下载部数").grid(row=2, column=0, sticky="e", padx=(0, 8), pady=6)
+        workers_var = tk.StringVar(value=str(self.cfg.get("album_workers", 4)))
+        ttk.Spinbox(body, from_=1, to=8, textvariable=workers_var, width=8).grid(row=2, column=1, sticky="w", pady=6)
+        ttk.Label(body, text="1-8，网络差时调小", style="Sub.TLabel").grid(row=2, column=2, sticky="w", padx=(6, 0))
+
+        ttk.Label(body, text="每部图片并发").grid(row=3, column=0, sticky="e", padx=(0, 8), pady=6)
+        images_var = tk.StringVar(value=str(self.cfg.get("image_threads", 48)))
+        ttk.Spinbox(body, from_=8, to=96, increment=4, textvariable=images_var, width=8).grid(
+            row=3, column=1, sticky="w", pady=6)
+        ttk.Label(body, text="单部内部并行下载的图片数", style="Sub.TLabel").grid(
+            row=3, column=2, sticky="w", padx=(6, 0))
+
+        ttk.Label(body, text="每部章节并发").grid(row=4, column=0, sticky="e", padx=(0, 8), pady=6)
+        photos_var = tk.StringVar(value=str(self.cfg.get("photo_threads", 8)))
+        ttk.Spinbox(body, from_=1, to=16, textvariable=photos_var, width=8).grid(row=4, column=1, sticky="w", pady=6)
+        ttk.Label(body, text="单本多章节的并行数", style="Sub.TLabel").grid(row=4, column=2, sticky="w", padx=(6, 0))
+
+        skip_var = tk.BooleanVar(value=bool(self.cfg.get("skip_exist", True)))
+        ttk.Checkbutton(body, text="跳过已下载的漫画（目录里已有图片就跳过）",
+                        variable=skip_var).grid(row=5, column=1, columnspan=2, sticky="w", pady=(8, 0))
+
+        note = ("提示：速度快慢主要看「每部图片并发」，48 已接近接口上限；"
+                "若日志里大量失败重试，把它降到 24-32 更稳。")
+        ttk.Label(body, text=note, style="Sub.TLabel", wraplength=520, justify="left").grid(
+            row=6, column=0, columnspan=3, sticky="w", pady=(10, 0))
+
+        btns = ttk.Frame(body)
+        btns.grid(row=7, column=0, columnspan=3, sticky="e", pady=(14, 0))
+
+        def save():
+            try:
+                workers = max(1, min(8, int(workers_var.get())))
+                images = max(4, min(128, int(images_var.get())))
+                photos = max(1, min(16, int(photos_var.get())))
+            except Exception:
+                messagebox.showinfo("提示", "并发数请填写数字", parent=win)
+                return
+            suffix = dict((s[0], s[1]) for s in SUFFIX_CHOICES).get(suffix_var.get(), ".png")
+            self.cfg.update({
+                "out_dir": out_var.get().strip() or self.cfg.get("out_dir"),
+                "suffix": suffix,
+                "album_workers": workers,
+                "image_threads": images,
+                "photo_threads": photos,
+                "skip_exist": bool(skip_var.get()),
+            })
+            save_config(self.cfg)
+            self._update_out_label()
+            self.log(f"设置已保存：部数并发 {workers}，图片并发 {images}，章节并发 {photos}，格式 {suffix or '原格式'}")
+            win.destroy()
+
+        ttk.Button(btns, text="取消", width=8, command=win.destroy).pack(side="right", padx=(6, 0))
+        ttk.Button(btns, text="保存", width=8, style="Accent.TButton", command=save).pack(side="right")
+
+    # ---------------------------------------------------------- 下载记录
+    def open_records(self):
+        if self._records_win is not None and self._records_win.winfo_exists():
+            self._records_win.lift()
+            self._records_refresh_list()
+            return
+
+        win = tk.Toplevel(self)
+        win.title("下载记录")
+        win.geometry("900x600")
+        win.minsize(760, 420)
+        win.transient(self)
+        self._records_win = win
+
+        wrap = ttk.Frame(win, padding=12)
+        wrap.pack(fill="both", expand=True)
+
+        ttk.Label(wrap, text=f"下载记录：{records_path()}", style="Sub.TLabel").pack(anchor="w")
+
+        bar = ttk.Frame(wrap)
+        bar.pack(fill="x", pady=(8, 6))
+        ttk.Label(bar, text="手动添加").pack(side="left")
+        self.rec_entry_var = tk.StringVar()
+        e = ttk.Entry(bar, textvariable=self.rec_entry_var, width=30)
+        e.pack(side="left", padx=(6, 6))
+        e.bind("<Return>", lambda _e: self.records_add_manual())
+        ttk.Button(bar, text="添加", width=6, command=self.records_add_manual).pack(side="left")
+        ttk.Label(bar, text="（序号 3,12,40-45 或相册ID）", style="Sub.TLabel").pack(side="left", padx=(6, 0))
+        ttk.Button(bar, text="添加主列表勾选项", width=16,
+                   command=self.records_add_checked).pack(side="right")
+
+        cols = ("id", "title", "chapters", "images", "ts", "dir")
+        self.rec_tree = ttk.Treeview(wrap, columns=cols, show="headings", selectmode="extended")
+        heads = {"id": ("相册ID", 92), "title": ("标题", 380), "chapters": ("话数", 60),
+                 "images": ("图片", 62), "ts": ("下载时间", 130), "dir": ("目录", 240)}
+        for c in cols:
+            text, width = heads[c]
+            self.rec_tree.heading(c, text=text)
+            self.rec_tree.column(c, width=width, stretch=(c in ("title", "dir")),
+                                 anchor="center" if c in ("id", "chapters", "images") else "w")
+        bottom = ttk.Frame(wrap)
+        bottom.pack(side="bottom", fill="x", pady=(8, 0))
+        self.rec_count = ttk.Label(bottom, text="", style="Sub.TLabel")
+        self.rec_count.pack(side="left")
+        ttk.Button(bottom, text="关闭", width=7, command=win.destroy).pack(side="right")
+        ttk.Button(bottom, text="清空全部", width=9, command=self.records_clear).pack(side="right", padx=(6, 0))
+        ttk.Button(bottom, text="删除选中", width=9, command=self.records_delete).pack(side="right", padx=(6, 0))
+        ttk.Button(bottom, text="导入…", width=7, command=self.records_import).pack(side="right", padx=(6, 0))
+        ttk.Button(bottom, text="导出…", width=7, command=self.records_export).pack(side="right", padx=(6, 0))
+
+        hsb = ttk.Scrollbar(wrap, orient="horizontal", command=self.rec_tree.xview)
+        hsb.pack(side="bottom", fill="x", pady=(4, 0))
+        vsb = ttk.Scrollbar(wrap, orient="vertical", command=self.rec_tree.yview)
+        vsb.pack(side="right", fill="y")
+        self.rec_tree.configure(yscrollcommand=vsb.set, xscrollcommand=hsb.set)
+        self.rec_tree.pack(side="left", fill="both", expand=True)
+        self.rec_tree.bind("<Double-1>", self._records_open_dir)
+        self._records_refresh_list()
+
+    def _records_refresh_list(self):
+        tree = getattr(self, "rec_tree", None)
+        if tree is None or not tree.winfo_exists():
+            return
+        tree.delete(*tree.get_children())
+        rows = sorted(self.records.values(), key=lambda r: str(r.get("ts", "")), reverse=True)
+        for r in rows:
+            tree.insert("", "end", iid=str(r.get("id")),
+                        values=(r.get("id", ""), (r.get("title") or "")[:80],
+                                r.get("chapters", 0), r.get("images", 0),
+                                r.get("ts", ""), r.get("dir", "")))
+        if hasattr(self, "rec_count"):
+            self.rec_count.configure(text=f"共 {len(rows)} 条记录")
+
+    def _records_open_dir(self, event):
+        iid = self.rec_tree.identify_row(event.y)
+        if not iid:
+            return
+        rec = self.records.get(iid) or {}
+        d = rec.get("dir") or ""
+        if d and os.path.isdir(d):
+            try:
+                os.startfile(d)
+            except Exception as e:
+                self.log(f"打开目录失败：{e}")
+        else:
+            self.log(f"{iid} 的记录里没有可用目录")
+
+    def records_add_manual(self):
+        text = (self.rec_entry_var.get() or "").strip()
+        if not text:
+            return
+        tokens = parse_selection(text)
+        by_idx = {i: it for i, it in enumerate(self.fav_items, 1)}
+        known = {it["album_id"]: it for it in self.fav_items}
+        added = []
+        for t in tokens:
+            aid = None
+            if t in by_idx:
+                aid = by_idx[t]["album_id"]
+            elif str(t) in known:
+                aid = str(t)
+            elif str(t).isdigit() and len(str(t)) >= 4:
+                aid = str(t)
+            if not aid:
+                continue
+            it = known.get(aid) or {}
+            rec = self.records.get(aid) or {}
+            dirpath = rec.get("dir") or ""
+            if not dirpath:
+                legacy = os.path.join(self.cfg.get("out_dir"), aid)
+                dirpath = legacy if os.path.isdir(legacy) else ""
+            add_record(aid, it.get("title", rec.get("title", "")), dirpath, 0,
+                       count_images(dirpath) if dirpath else 0, self.user, "manual")
+            added.append(aid)
+        self.records = load_records()
+        self.done_cache = {}
+        self.rec_entry_var.set("")
+        self._records_refresh_list()
+        self.refresh_view()
+        self.log(f"手动添加记录 {len(added)} 条：{', '.join(added[:12])}" if added else "没有可添加的序号/ID")
+        if not added:
+            messagebox.showinfo("提示", "没解析出有效序号或相册ID，示例：3,12 或 1493118")
+
+    def records_add_checked(self):
+        ids = list(self.checked)
+        if not ids:
+            messagebox.showinfo("提示", "主列表里还没有勾选任何漫画")
+            return
+        self._mark_done(ids)
+        self._records_refresh_list()
+
+    def records_delete(self):
+        sel = list(self.rec_tree.selection())
+        if not sel:
+            return
+        self.records = remove_records(sel) or {}
+        self.done_cache = {}
+        self._records_refresh_list()
+        self.refresh_view()
+        self.log(f"已删除 {len(sel)} 条下载记录")
+
+    def records_clear(self):
+        if not self.records:
+            return
+        if not messagebox.askokcancel("确认", f"清空全部 {len(self.records)} 条下载记录？（不会删除已下载的文件）"):
+            return
+        self.records = remove_records(list(self.records.keys())) or {}
+        self.done_cache = {}
+        self._records_refresh_list()
+        self.refresh_view()
+
+    def records_export(self):
+        if not self.records:
+            messagebox.showinfo("提示", "还没有下载记录可导出")
+            return
+        path = filedialog.asksaveasfilename(title="导出下载记录", defaultextension=".json",
+                                            filetypes=[("JSON", "*.json"), ("CSV", "*.csv")],
+                                            initialfile="下载记录.json")
+        if not path:
+            return
+        rows = sorted(self.records.values(), key=lambda r: str(r.get("ts", "")))
+        try:
+            if path.lower().endswith(".csv"):
+                import csv
+                with open(path, "w", encoding="utf-8-sig", newline="") as f:
+                    w = csv.writer(f)
+                    w.writerow(["相册ID", "标题", "话数", "图片数", "下载时间", "目录"])
+                    for r in rows:
+                        w.writerow([r.get("id", ""), r.get("title", ""), r.get("chapters", 0),
+                                    r.get("images", 0), r.get("ts", ""), r.get("dir", "")])
+            else:
+                with open(path, "w", encoding="utf-8") as f:
+                    json.dump({"version": 1, "exported_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+                               "items": self.records}, f, ensure_ascii=False, indent=1)
+            self.log(f"已导出下载记录 {len(rows)} 条 → {path}")
+            messagebox.showinfo("完成", f"已导出 {len(rows)} 条记录到\n{path}")
+        except Exception as e:
+            messagebox.showerror("导出失败", str(e))
+
+    def records_import(self):
+        path = filedialog.askopenfilename(title="导入下载记录",
+                                          filetypes=[("JSON / CSV", "*.json *.csv"), ("所有文件", "*.*")])
+        if not path:
+            return
+        added = 0
+        try:
+            if path.lower().endswith(".csv"):
+                import csv
+                with open(path, encoding="utf-8-sig", newline="") as f:
+                    for row in csv.DictReader(f):
+                        aid = str(row.get("相册ID") or row.get("id") or "").strip()
+                        if not aid:
+                            continue
+                        add_record(aid, row.get("标题") or row.get("title") or "",
+                                   row.get("目录") or row.get("dir") or "",
+                                   int(row.get("话数") or 0), int(row.get("图片数") or 0),
+                                   self.user, "import")
+                        added += 1
+            else:
+                with open(path, encoding="utf-8") as f:
+                    data = json.load(f)
+                items = data.get("items") if isinstance(data, dict) else data
+                if isinstance(items, dict):
+                    iterable = [dict(v, id=v.get("id") or k) for k, v in items.items()]
+                else:
+                    iterable = items or []
+                for r in iterable:
+                    aid = str(r.get("id") or r.get("album_id") or "").strip()
+                    if not aid:
+                        continue
+                    add_record(aid, r.get("title", ""), r.get("dir", ""),
+                               int(r.get("chapters") or 0), int(r.get("images") or 0),
+                               self.user, "import")
+                    added += 1
+        except Exception as e:
+            messagebox.showerror("导入失败", str(e))
+            return
+        self.records = load_records()
+        self.done_cache = {}
+        self._records_refresh_list()
+        self.refresh_view()
+        self.log(f"已导入 {added} 条下载记录 ← {path}")
+        messagebox.showinfo("完成", f"已导入 {added} 条记录（重复的按最新覆盖）")
+
+    def logout(self):
+        if self.busy:
+            messagebox.showinfo("提示", "正在下载，请先停止再切换账号")
+            return
+        self.user, self.password, self.option, self.client = "", "", None, None
+        self.fav_items, self.checked, self.view_items = [], set(), []
+        self.done_cache = {}
+        self.tree.delete(*self.tree.get_children())
+        self.pwd_var.set("")
+        self._show_login()
+        self.pwd_entry.focus_set()
+
+    # ---------------------------------------------------------- 收藏拉取
+    def refresh_favorites(self):
+        if not self.option:
+            return
+        if self.busy:
+            messagebox.showinfo("提示", "任务进行中，请稍后再试")
+            return
+        if not self.fav_items:
+            cached = load_fav_cache(self.user)
+            if cached:
+                self._on_favorites(cached, from_cache=True)
+                self.status_label.configure(text=f"已显示本机缓存 {len(cached)} 部，正在联网刷新…")
+        else:
+            self.status_label.configure(text="正在刷新收藏…")
+        self.count_label.configure(text="加载中…")
+        threading.Thread(target=self._fav_worker, daemon=True).start()
+
+    def _fav_worker(self):
+        try:
+            client = self.option.new_jm_client()
+            page1, client = fetch_favorites_page(
+                self.option, client, 1,
+                log=lambda m: self.queue.put(("log", m)))
+            total_pages = page1.page_count
+            total = page1.total
+            self.queue.put(("fav_progress", (1, total_pages, len(page1.content))))
+
+            workers = max(1, min(int(self.cfg.get("fav_workers", 4)), total_pages))
+            lock = threading.Lock()
+            clients = [client]
+            for _ in range(workers - 1):
+                try:
+                    clients.append(self.option.new_jm_client())
+                except Exception:
+                    pass
+
+            def fetch(pno, slot):
+                cli = clients[slot % len(clients)]
+                pg, _ = fetch_favorites_page(
+                    self.option, cli, pno,
+                    log=lambda m: self.queue.put(("log", m)),
+                    relogin_lock=lock)
+                return pg
+
+            pairs, info = gather_favorites(
+                fetch, page1, total, total_pages, workers=len(clients),
+                log=lambda m: self.queue.put(("log", m)),
+                progress=lambda done, allp: self.queue.put(("fav_progress", (done, allp, -1))))
+
+            items = [{"album_id": aid,
+                      "title": meta.get("name") or "",
+                      "author": meta.get("author") or "",
+                      "category": (meta.get("category") or {}).get("title") or ""}
+                     for aid, meta in pairs]
+
+            # 接口抖动时把「这次没取到」的老条目补回来，宁可多不宁可少
+            items, back = merge_favorites(self.fav_raw, items)
+            if back:
+                self.queue.put(("log", f"本次未取到 {back} 部，已用本机缓存补齐"))
+            self.queue.put(("favorites", (items, info)))
+        except Exception as e:
+            self.queue.put(("fav_fail", f"{type(e).__name__}: {e}"))
+
+    def _on_favorites(self, items, from_cache=False, info=None):
+        seen, uniq = set(), []
+        for it in items or []:
+            aid = str(it.get("album_id"))
+            if not aid or aid in seen:
+                continue
+            seen.add(aid)
+            uniq.append(it)
+        self.fav_raw = uniq
+        self._apply_sort()
+        self.done_cache = {}
+        cats = sorted({i["category"] for i in items if i["category"]})
+        self.cat_combo.configure(values=[CATEGORY_ALL] + cats)
+        self.refresh_view()
+        if not from_cache:
+            got, total = len(self.fav_raw), (info or {}).get("total") or len(self.fav_raw)
+            if info and not info.get("complete"):
+                self.status_label.configure(
+                    text=f"收藏加载完成，共 {got} 部（接口 {total}，缺 {max(0, total - got)}，可点刷新重试）")
+                self.log(f"收藏不完整：{got}/{total}，扫了 {info.get('passes')} 轮，"
+                         f"失败页 {info.get('failed_pages')}")
+            else:
+                self.status_label.configure(text=f"收藏加载完成，共 {got} 部")
+            self.log(f"收藏加载完成：{got} 部，分类 {', '.join(cats)}")
+            save_fav_cache(self.user, self.fav_raw, len(self.fav_raw))
+
+    # ---------------------------------------------------------- 排序
+    def _apply_sort(self):
+        mode = self.sort_var.get() if getattr(self, "sort_var", None) else SORT_TIME_DESC
+        self.fav_items = sort_favorites(self.fav_raw, mode)
+
+    def _on_sort_change(self):
+        self.cfg["sort_mode"] = self.sort_var.get()
+        self._apply_sort()
+        self.refresh_view()
+        self.log(f"排序方式：{self.sort_var.get()}")
+
+    # ---------------------------------------------------------- 列表渲染
+    def _is_done(self, aid):
+        """是否已下载：优先看下载记录，其次兼容 v1.1 及更早的「输出目录/相册ID」老目录。"""
+        if aid in self.records:
+            return True
+        if aid not in self.done_cache:
+            self.done_cache[aid] = album_has_images(os.path.join(self.cfg.get("out_dir"), aid))
+        return self.done_cache[aid]
+
+    def _album_dir_of(self, aid):
+        rec = self.records.get(aid)
+        if rec and rec.get("dir") and os.path.isdir(rec["dir"]):
+            return rec["dir"]
+        return os.path.join(self.cfg.get("out_dir"), aid)
+
+    def _toggle_only_new(self):
+        self.cfg["only_new"] = bool(self.only_new.get())
+        self.refresh_view()
+
+    def refresh_view(self):
+        kw = self.search_var.get().strip().lower()
+        cat = self.cat_var.get()
+        only_new = bool(self.only_new.get())
+        view = []
+        for idx, it in enumerate(self.fav_items, 1):
+            if cat and cat != CATEGORY_ALL and it["category"] != cat:
+                continue
+            if only_new and self._is_done(it["album_id"]):
+                continue
+            if kw:
+                blob = f"{idx}\t{it['album_id']}\t{it['title']}\t{it['author']}".lower()
+                if kw not in blob:
+                    continue
+            view.append((idx, it))
+        self.view_items = view
+
+        self.tree.delete(*self.tree.get_children())
+        for pos, (idx, it) in enumerate(view):
+            mark = "☑" if it["album_id"] in self.checked else "☐"
+            title = it["title"] if len(it["title"]) <= 90 else it["title"][:90] + "…"
+            tags = []
+            if pos % 2:
+                tags.append("odd")
+            done = self._is_done(it["album_id"])
+            if done:
+                tags.append("done")
+            self.tree.insert("", "end", iid=it["album_id"],
+                             values=(f"{mark} {idx}", it["album_id"], title, it["author"],
+                                     it["category"], "已下载" if done else ""),
+                             tags=tuple(tags))
+        if self.grid_var.get():
+            self.grid_canvas.update_idletasks()
+            self._grid_layout()
+        self._update_counts()
+
+    def _update_counts(self):
+        done = sum(1 for it in self.fav_items if self._is_done(it["album_id"]))
+        self.count_label.configure(
+            text=f"显示 {len(self.view_items)} / 共 {len(self.fav_items)} 部 · "
+                 f"已下载 {done} · 已勾选 {len(self.checked)} 部")
+        self.dl_btn.configure(text=f"下载所选({len(self.checked)})" if self.checked else "下载所选")
+
+    def _on_tree_click(self, event):
+        if self.tree.identify("region", event.x, event.y) != "cell":
+            return
+        if self.tree.identify_column(event.x) != "#1":
+            return
+        iid = self.tree.identify_row(event.y)
+        if not iid:
+            return
+        if int(getattr(event, "state", 0)) & 0x0001:      # Shift+左键：整段勾选（与宫格一致）
+            self._check_range(iid)
+        else:
+            self.toggle_check(iid)
+        self._grid_anchor = iid
+        return "break"
+
+    def _on_tree_right(self, event):
+        iid = self.tree.identify_row(event.y)
+        if not iid:
+            return
+        if iid not in self.tree.selection():
+            self.tree.selection_set(iid)
+        sel = list(self.tree.selection()) or [iid]
+        first = iid
+        menu = tk.Menu(self, tearoff=False)
+        menu.add_command(label="下载这一部", command=lambda: self._start_download([(first, self._title_of(first))]))
+        menu.add_command(label=f"下载选中的 {len(sel)} 部", command=lambda: self._download_ids(sel))
+        menu.add_command(label="勾选 / 取消勾选", command=lambda: self.toggle_check(first))
+        if len(sel) > 1:
+            menu.add_command(label=f"勾选这 {len(sel)} 部",
+                             command=lambda: self._check_ids(sel))
+        menu.add_separator()
+        menu.add_command(label=f"标记为已下载（{len(sel)} 部）", command=lambda: self._mark_done(sel))
+        menu.add_command(label="取消已下载标记", command=lambda: self._mark_undone(sel))
+        menu.add_separator()
+        menu.add_command(label="打开文件夹", command=lambda: self._open_album_dir(first))
+        menu.add_command(label="复制标题", command=lambda: self._copy(self._title_of(first)))
+        menu.tk_popup(event.x_root, event.y_root)
+
+    def _download_ids(self, ids):
+        order = {it["album_id"]: i for i, it in enumerate(self.fav_items)}
+        sel = sorted(ids, key=lambda a: order.get(a, 10 ** 9))
+        self._start_download(self._targets_from_selection(sel))
+
+    def _check_ids(self, ids):
+        for aid in ids:
+            self.checked.add(aid)
+        self.refresh_view()
+
+    def _mark_done(self, ids):
+        """把选中项直接写进下载记录（用于补录旧下载 / 手工标记）。"""
+        by_id = {it["album_id"]: it for it in self.fav_items}
+        n = 0
+        for aid in ids:
+            it = by_id.get(aid) or {}
+            out_dir = self.cfg.get("out_dir")
+            rec = self.records.get(aid) or {}
+            dirpath = rec.get("dir") or ""
+            if not dirpath:
+                legacy = os.path.join(out_dir, aid)
+                dirpath = legacy if os.path.isdir(legacy) else ""
+            add_record(aid, it.get("title", rec.get("title", "")), dirpath,
+                       0, count_images(dirpath) if dirpath else 0, self.user, "manual")
+            n += 1
+        self.records = load_records()
+        self.done_cache = {}
+        self.refresh_view()
+        self.log(f"已标记 {n} 部为已下载（写入下载记录）")
+
+    def _mark_undone(self, ids):
+        self.records = remove_records(ids) or {}
+        self.done_cache = {}
+        self.refresh_view()
+        self.log(f"已取消 {len(ids)} 部的已下载标记")
+
+    def _title_of(self, aid):
+        for it in self.fav_items:
+            if it["album_id"] == aid:
+                return it["title"]
+        return ""
+
+    def _copy(self, text):
+        try:
+            self.clipboard_clear()
+            self.clipboard_append(text)
+        except Exception:
+            pass
+
+    def _on_space(self, _evt):
+        for iid in self.tree.selection():
+            self.toggle_check(iid)
+        return "break"
+
+    def toggle_check(self, iid):
+        if iid in self.checked:
+            self.checked.discard(iid)
+        else:
+            self.checked.add(iid)
+        self._sync_check_marks([iid])
+        self._repaint_cells([iid])
+        self._update_counts()
+
+    def check_all_view(self):
+        for _idx, it in self.view_items:
+            self.checked.add(it["album_id"])
+        self.refresh_view()
+
+    def clear_checked(self):
+        self.checked.clear()
+        self.refresh_view()
+
+    # ---------------------------------------------------------- 下载动作
+    def _targets_from_selection(self, album_ids):
+        by_id = {it["album_id"]: it for it in self.fav_items}
+        targets = []
+        for aid in album_ids:
+            it = by_id.get(aid)
+            targets.append((aid, it["title"] if it else ""))
+        return targets
+
+    def download_checked(self):
+        if not self.checked:
+            messagebox.showinfo("提示", "还没有勾选任何漫画，点最左侧的 ☐ 勾选。")
+            return
+        order = {it["album_id"]: i for i, it in enumerate(self.fav_items)}
+        ids = sorted(self.checked, key=lambda a: order.get(a, 10 ** 9))
+        self._start_download(self._targets_from_selection(ids))
+
+    def download_by_text(self):
+        text = self.quick_var.get().strip()
+        if not text:
+            return
+        tokens = parse_selection(text)
+        if not tokens:
+            messagebox.showinfo("提示", "请输入序号或相册ID，如 3,12,40-45")
+            return
+        by_idx = {i: it for i, it in enumerate(self.fav_items, 1)}
+        ids = []
+        for t in tokens:
+            if t in by_idx:
+                ids.append(by_idx[t]["album_id"])
+            elif any(it["album_id"] == str(t) for it in self.fav_items):
+                ids.append(str(t))
+        if not ids:
+            messagebox.showinfo("提示", "这些序号不在当前收藏列表中")
+            return
+        self._start_download(self._targets_from_selection(ids))
+
+    def _start_download(self, targets):
+        if self.busy:
+            messagebox.showinfo("提示", "已有下载任务在进行")
+            return
+        if not targets:
+            return
+        self.busy = True
+        self.stop_event.clear()
+        self.dl_btn.configure(state="disabled")
+        self.stop_btn.configure(state="normal")
+        self._set_progress(0, len(targets))
+        self.log("=" * 56)
+        self.log(f"开始下载 {len(targets)} 部 → {self.cfg.get('out_dir')}，格式 "
+                 f"{self.cfg.get('suffix') or '原格式'}，部数并发 {self.cfg.get('album_workers')}，"
+                 f"每部图片并发 {self.cfg.get('image_threads')}，章节并发 {self.cfg.get('photo_threads')}")
+        threading.Thread(target=self._download_worker, args=(targets,), daemon=True).start()
+
+    def _download_worker(self, targets):
+        total = len(targets)
+        try:
+            run_download_batch(self.user, self.password, self.cfg.get("out_dir"),
+                               targets, dict(self.cfg), self.queue, self.stop_event)
+        except Exception:
+            self.queue.put(("log", "任务异常：" + traceback.format_exc(limit=4)))
+            self.queue.put(("dl_done", (0, total, 0, 0, 0.0)))
+
+    def stop_download(self):
+        self.stop_event.set()
+        self.status_label.configure(text="正在停止…（已排队的部不再开始）")
+
+    # ---------------------------------------------------------- 其他动作
+    def _open_album_dir(self, aid):
+        d = self._album_dir_of(aid)
+        if d and os.path.isdir(d):
+            try:
+                os.startfile(d)
+            except Exception as e:
+                self.log(f"打开目录失败：{e}")
+        else:
+            self.log(f"{aid} 还没有下载内容")
+
+    def _on_tree_double(self, event):
+        iid = self.tree.identify_row(event.y)
+        if iid:
+            self._open_album_dir(iid)
+
+    def open_out_dir(self):
+        d = self.cfg.get("out_dir")
+        try:
+            os.makedirs(d, exist_ok=True)
+            os.startfile(d)
+        except Exception as e:
+            messagebox.showinfo("提示", f"打开目录失败：{e}")
+
+    def show_help(self):
+        messagebox.showinfo(
+            "使用说明",
+            "1. 输入自己的 JM 账号、密码后点「登录」（可勾选『记住本机』，下次自动带出）。\n"
+            "2. 登录后自动拉取该账号的全部收藏；列表里可搜索（序号/ID/标题/作者）、按分类过滤。\n"
+            "   默认按「收藏时间↓」排：第一条是最近收藏的，越往下越早；\n"
+            "   「排序」下拉还能切成 收藏时间↑ / 标题 / 作者（序号跟着显示顺序走）。\n"
+            "3. 勾选要下载的条目（点最左侧 ☐ 或按空格），也可在右上角输入序号/相册ID（如 3,12,40-45）点「下载」。\n"
+            "4. 下载目录结构：\n"
+            "   · 只有一话 → 下载目录\\漫画名\\图片文件\n"
+            "   · 有多话   → 下载目录\\漫画名\\第1话\\…、下载目录\\漫画名\\第2话\\…\n"
+            "5. 每部下完都会写入下载记录（记录.json），列表状态列显示「已下载」；\n"
+            "   勾选「只看未下载」可临时只看还没下过的收藏。\n"
+            "6. 『记录』窗口：查看/删除记录、手动输入序号或相册ID添加、把主列表勾选项标记为已下载、导出/导入（JSON 或 CSV）。\n"
+            "7. 右上角「封面」可切到封面视图：每格一张封面 + 名称。\n"
+            "   · 单击封面/名称 = 打开详情（宫格里当前那部会显示蓝色描边）\n"
+            "   · Ctrl+左键     = 只勾选/取消这一部（不打开详情）\n"
+            "   · Shift+左键    = 从上次点过的那部到这里，整段勾选\n"
+            "   列表视图同理：点第一列 ☐ 切换勾选，Shift+点第一列整段勾选。\n"
+            "   「详情」开关右侧侧边栏（默认关闭）：显示当前选中漫画的封面、作者、页数/话数、热度、\n"
+            "   上传日期、标签、简介与已下载状态，并可一键下载。\n"
+            "8. 右键列表 / 封面格可「下载这一部 / 打开文件夹 / 复制标题 / 标记为已下载 / 取消已下载标记」。\n"
+            "9. 『设置』里可改下载目录、图片格式、并发数（网络差就把并发调小）、是否跳过已下载。",
+        )
+
+    def export_list(self):
+        if not self.fav_items:
+            messagebox.showinfo("提示", "还没有加载收藏列表")
+            return
+        path = filedialog.asksaveasfilename(title="导出收藏列表", defaultextension=".csv",
+                                            filetypes=[("CSV", "*.csv"), ("Markdown", "*.md")],
+                                            initialfile="收藏列表.csv")
+        if not path:
+            return
+        try:
+            if path.lower().endswith(".md"):
+                lines = ["| 序号 | 相册ID | 标题 | 作者 | 分类 |", "| --- | --- | --- | --- | --- |"]
+                for i, it in enumerate(self.fav_items, 1):
+                    lines.append(f"| {i} | {it['album_id']} | {it['title'].replace('|', '/')} | "
+                                 f"{it['author']} | {it['category']} |")
+                with open(path, "w", encoding="utf-8") as f:
+                    f.write("\n".join(lines))
+            else:
+                import csv
+                with open(path, "w", encoding="utf-8-sig", newline="") as f:
+                    w = csv.writer(f)
+                    w.writerow(["序号", "相册ID", "标题", "作者", "分类"])
+                    for i, it in enumerate(self.fav_items, 1):
+                        w.writerow([i, it["album_id"], it["title"], it["author"], it["category"]])
+            self.log(f"已导出：{path}")
+            messagebox.showinfo("完成", f"已导出 {len(self.fav_items)} 条到\n{path}")
+        except Exception as e:
+            messagebox.showerror("导出失败", str(e))
+
+    def log(self, msg):
+        if getattr(self, "_closing", False):
+            return
+        try:
+            self.log_text.configure(state="normal")
+            self.log_text.insert("end", time.strftime("[%H:%M:%S] ") + str(msg) + "\n")
+            if int(self.log_text.index("end-1c").split(".")[0]) > 3000:
+                self.log_text.delete("1.0", "500.0")
+            self.log_text.see("end")
+            self.log_text.configure(state="disabled")
+        except tk.TclError:
+            pass
+
+    # ---------------------------------------------------------- 进度条
+    def _set_progress(self, value, maximum=None):
+        if maximum is not None:
+            self._prog_max = max(1, int(maximum))
+        self._prog_value = max(0, int(value))
+        self._draw_progress()
+
+    def _draw_progress(self):
+        try:
+            w = self.progress.winfo_width() or 1
+            ratio = min(1.0, self._prog_value / max(1, self._prog_max))
+            self.progress.coords(self._prog_bar, 0, 0, int(w * ratio), 8)
+        except Exception:
+            pass
+
+    # ---------------------------------------------------------- 消息泵
+    def _pump(self):
+        if getattr(self, "_closing", False):
+            return
+        try:
+            while True:
+                kind, payload = self.queue.get_nowait()
+                if kind == "log":
+                    self.log(payload)
+                elif kind == "login_ok":
+                    self._on_login_ok(payload)
+                elif kind == "login_fail":
+                    self.login_btn.configure(state="normal", text="登 录")
+                    self.login_status.configure(text="登录失败：" + payload[:160])
+                elif kind == "fav_progress":
+                    page_no, total_pages, loaded = payload
+                    if loaded >= 0:
+                        self.status_label.configure(text=f"正在拉取收藏 {page_no}/{total_pages} 页，已获取 {loaded} 部")
+                    else:
+                        self.status_label.configure(text=f"正在拉取收藏 {page_no}/{total_pages} 页…")
+                    self.count_label.configure(text="加载中…")
+                elif kind == "favorites":
+                    items, info = payload
+                    self._on_favorites(items, info=info)
+                elif kind == "fav_fail":
+                    self.status_label.configure(text="收藏拉取失败")
+                    self.log("收藏拉取失败：" + payload)
+                    messagebox.showerror("收藏拉取失败", payload[:400])
+                elif kind == "dl_album":
+                    idx, aid, title, state, n = payload
+                    self._set_progress(self._prog_value + 1)
+                    self.done_cache.pop(aid, None)
+                    if state in ("ok", "skip") and self.tree.exists(aid):
+                        vals = list(self.tree.item(aid, "values"))
+                        vals[5] = "已下载"
+                        self.tree.item(aid, values=vals, tags=tuple(self.tree.item(aid, "tags")) + ("done",))
+                    if state == "ok" and self.only_new.get() and self.tree.exists(aid):
+                        self.refresh_view()
+                elif kind == "dl_record":
+                    self.records[str(payload.get("id"))] = payload
+                    self._records_refresh_list()
+                elif kind == "detail":
+                    aid, d, cover_file = payload
+                    if aid == getattr(self, "detail_aid", ""):
+                        self._detail_loading = False
+                        self._detail_loaded = True
+                        self._apply_detail(aid, d, cover_file)
+                elif kind == "detail_fail":
+                    aid, msg = payload
+                    if aid == getattr(self, "detail_aid", ""):
+                        self._detail_loading = False
+                        self._apply_detail(aid, {"error": msg}, None, keep_cover=True)
+                        self.log("详情加载失败：" + msg)
+                elif kind == "thumb":
+                    self._load_thumb(payload)
+                elif kind == "thumb_fail":
+                    for cell in getattr(self, "_cells", []):
+                        if cell.get("aid") == payload:
+                            cell["img"].configure(image="", text="×")
+                elif kind == "dl_tick":
+                    images, elapsed = payload
+                    cur, total = self._prog_value, self._prog_max
+                    self.status_label.configure(
+                        text=f"下载中 {cur}/{total} 部 · 已存 {images} 张 · {images / elapsed:.1f} 张/秒")
+                elif kind == "dl_done":
+                    ok, fail, skip, images, elapsed = payload
+                    self.busy = False
+                    self.dl_btn.configure(state="normal")
+                    self.stop_btn.configure(state="disabled")
+                    self.done_cache = {}
+                    rate = images / elapsed if elapsed else 0
+                    self.status_label.configure(
+                        text=f"完成：成功 {ok} 部，失败 {fail} 部，跳过 {skip} 部 · {images} 张 · 平均 {rate:.1f} 张/秒")
+                    self.log(f"任务结束：成功 {ok}，失败 {fail}，跳过 {skip}，共 {images} 张，"
+                             f"耗时 {elapsed:.1f}s（{rate:.1f} 张/秒）")
+                    self.refresh_view()
+                    if fail:
+                        self.toggle_log(True)
+                    messagebox.showinfo("下载结束",
+                                        f"成功 {ok} 部\n失败 {fail} 部\n跳过（已存在）{skip} 部\n"
+                                        f"图片 {images} 张，耗时 {elapsed:.1f} 秒")
+        except queue.Empty:
+            pass
+        except tk.TclError:
+            # 窗口正在销毁：停止轮询，不再重排
+            return
+        if not getattr(self, "_closing", False):
+            try:
+                self.after(120, self._pump)
+            except tk.TclError:
+                pass
+
+    # ---------------------------------------------------------- 关闭
+    def on_close(self):
+        if self.busy and not messagebox.askokcancel("确认退出", "下载任务进行中，确定退出？"):
+            return
+        self.stop_event.set()
+        self._closing = True
+        try:
+            self.cfg["only_new"] = bool(self.only_new.get())
+        except Exception:
+            pass
+        try:
+            self.cfg["sort_mode"] = self.sort_var.get()
+        except Exception:
+            pass
+        try:
+            self.cfg["view_mode"] = "grid" if self.grid_var.get() else "list"
+        except Exception:
+            pass
+        save_config(self.cfg)
+        self.destroy()
+
+
+# ------------------------------------------------------------------ 自检模式
+def selftest(user="", pwd="", out_dir=None):
+    """无界面自检：登录 → 拉第 1 页收藏 → 写日志，用于验证打包是否完好。"""
+    log_path = os.path.join(app_dir(), "selftest.log")
+    lines = [f"frozen={getattr(sys, 'frozen', False)}", f"python={sys.version}"]
+    code = 1
+    try:
+        option = build_option(user, pwd, out_dir or os.path.join(app_dir(), "downloads"))
+        option.login_with_option_auth(force=True)
+        client = option.new_jm_client()
+        lines.append("login_ok=True")
+        page, client = fetch_favorites_page(option, client, 1, tries=5,
+                                            log=lambda m: lines.append("  " + m))
+        lines.append(f"favorites_total={page.total} pages={page.page_count}")
+        lines.append("first=" + (page.content[0][1].get("name", "")[:40] if page.content else "-"))
+        code = 0
+    except Exception:
+        lines.append("ERROR:\n" + traceback.format_exc())
+    lines.append("SELFTEST_" + ("OK" if code == 0 else "FAIL"))
+    with open(log_path, "w", encoding="utf-8") as f:
+        f.write("\n".join(lines))
+    return code
+
+
+# ------------------------------------------------------------------ 入口
+def capture_window(hwnd, path):
+    """用 PrintWindow 抓取指定窗口（即使被遮挡），返回是否成功。"""
+    try:
+        import ctypes
+        from ctypes import wintypes
+        from PIL import Image
+
+        user32 = ctypes.windll.user32
+        gdi32 = ctypes.windll.gdi32
+        try:
+            root = user32.GetAncestor(hwnd, 2)  # GA_ROOT
+            if root:
+                hwnd = root
+        except Exception:
+            pass
+        user32.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
+        rect = wintypes.RECT()
+        user32.GetWindowRect(hwnd, ctypes.byref(rect))
+        w, h = rect.right - rect.left, rect.bottom - rect.top
+        if w <= 0 or h <= 0:
+            return False
+        hdc = user32.GetWindowDC(hwnd)
+        mdc = gdi32.CreateCompatibleDC(hdc)
+        bmp = gdi32.CreateCompatibleBitmap(hdc, w, h)
+        old = gdi32.SelectObject(mdc, bmp)
+        user32.PrintWindow(hwnd, mdc, 2)  # PW_RENDERFULLCONTENT
+
+        class BITMAPINFOHEADER(ctypes.Structure):
+            _fields_ = [("biSize", wintypes.DWORD), ("biWidth", wintypes.LONG),
+                        ("biHeight", wintypes.LONG), ("biPlanes", wintypes.WORD),
+                        ("biBitCount", wintypes.WORD), ("biCompression", wintypes.DWORD),
+                        ("biSizeImage", wintypes.DWORD), ("biXPelsPerMeter", wintypes.LONG),
+                        ("biYPelsPerMeter", wintypes.LONG), ("biClrUsed", wintypes.DWORD),
+                        ("biClrImportant", wintypes.DWORD)]
+
+        bi = BITMAPINFOHEADER()
+        bi.biSize = ctypes.sizeof(BITMAPINFOHEADER)
+        bi.biWidth, bi.biHeight = w, -h
+        bi.biPlanes, bi.biBitCount, bi.biCompression = 1, 32, 0
+        buf = ctypes.create_string_buffer(w * h * 4)
+        gdi32.GetDIBits(mdc, bmp, 0, h, buf, ctypes.byref(bi), 0)
+        img = Image.frombuffer("RGB", (w, h), buf, "raw", "BGRX", 0, 1)
+        img.save(path)
+        gdi32.SelectObject(mdc, old)
+        gdi32.DeleteObject(bmp)
+        gdi32.DeleteDC(mdc)
+        user32.ReleaseDC(hwnd, hdc)
+        return True
+    except Exception:
+        return False
+
+
+def uicheck():
+    """无网自检界面：渲染登录页 / 主列表页 / 设置页并截图，用于验证打包后 UI 是否正常。"""
+    log_lines = []
+    shots = []
+
+    def grab(app, name):
+        path = os.path.join(app_dir(), f"uicheck_{name}.png")
+        try:
+            app.lift()
+            app.attributes("-topmost", True)
+            app.update_idletasks()
+            app.update()
+            hwnd = int(app.winfo_id())
+            ok = capture_window(hwnd, path)
+            log_lines.append(f"{name}: {app.winfo_width()}x{app.winfo_height()} shot={ok} -> {path}")
+            if ok:
+                shots.append(path)
+            else:
+                from PIL import ImageGrab
+                ImageGrab.grab(bbox=(app.winfo_rootx(), app.winfo_rooty(),
+                                     app.winfo_rootx() + app.winfo_width(),
+                                     app.winfo_rooty() + app.winfo_height())).save(path)
+                shots.append(path)
+        except Exception:
+            log_lines.append(f"{name}: SHOT_FAIL\n" + traceback.format_exc(limit=3))
+
+    app = App()
+
+    def step1():
+        grab(app, "login")
+        app.user, app.password = "demo_user", "demo_pwd"
+        app.account_label.configure(text="账号：demo_user")
+        app._show_main()
+        app._on_favorites([
+            {"album_id": "132315", "title": "示例漫画 A（示例数据）", "author": "作者甲", "category": "同人"},
+            {"album_id": "132316", "title": "示例漫画 B（示例数据）", "author": "作者乙", "category": "短篇"},
+            {"album_id": "132317", "title": "示例漫画 C（示例数据）", "author": "作者丙", "category": "单本"},
+        ])
+        app.checked.add("132316")
+        app.records = {
+            "132315": {"id": "132315", "title": "示例漫画 A（示例数据）", "chapters": 1, "images": 88,
+                       "dir": os.path.join(app.cfg.get("out_dir", ""), "132315"),
+                       "ts": "2026-12-11 19:30:02", "user": "demo_user", "note": ""},
+            "132316": {"id": "132316", "title": "示例漫画 B（示例数据）", "chapters": 2, "images": 120,
+                       "dir": os.path.join(app.cfg.get("out_dir", ""), "示例漫画 B（示例数据）"),
+                       "ts": "2026-12-11 18:02:41", "user": "demo_user", "note": ""},
+        }
+        app.refresh_view()
+        app._set_progress(2, 3)
+        app.status_label.configure(text="下载中 2/3 部 · 已存 61 张 · 9.4 张/秒")
+        app.log("界面自检：已渲染 3 条示例数据")
+        app.after(700, step2)
+
+    def step2():
+        grab(app, "main")
+        log_lines.append("views=" + str([(i[0], i[1]["album_id"]) for i in app.view_items]))
+        log_lines.append("tree_rows=" + str(len(app.tree.get_children())))
+        app.after(150, step2b)
+
+    def step2b():
+        app.only_new.set(True)
+        app.refresh_view()
+        app.update_idletasks()
+        app.update()
+        grab(app, "main_only_new")
+        log_lines.append(f"only_new rows={len(app.tree.get_children())}")
+        app.only_new.set(False)
+        app.refresh_view()
+        app.after(150, step2c)
+
+    def _demo_cover():
+        """离线自检：生成本地假封面，避免联网取图。"""
+        try:
+            from PIL import ImageDraw
+            p = cover_path("999999")
+            im = Image.new("RGB", (400, 533), (240, 226, 210))
+            d = ImageDraw.Draw(im)
+            d.rectangle([20, 20, 380, 513], outline=(200, 150, 120), width=4)
+            d.text((40, 250), "DEMO COVER", fill=(150, 90, 60))
+            im.save(p, quality=90)
+            im2 = im.resize((THUMB_SIZE[0] * 2, THUMB_SIZE[1] * 2))
+            im2.save(cover_path("999999", "_3x4"), quality=90)
+            return p
+        except Exception:
+            log_lines.append("demo_cover: FAIL\n" + traceback.format_exc(limit=2))
+            return None
+
+    def step2c():
+        cover = _demo_cover()
+        app.grid_chk.invoke()            # 用真实控件点击（回归：命令不许把变量又翻回去）
+        app.update_idletasks()
+        app.update()
+        grab(app, "grid")
+        log_lines.append("grid: chk=%s mapped=%s cols=%s cells=%s" % (
+            app.grid_var.get(), bool(app.grid_frame.winfo_ismapped()), app._grid_cols, len(app._cells)))
+        app.offline_demo = True
+        app.side_chk.invoke()
+        app.update()                      # 先冲掉 <<TreeviewSelect>> 排队事件，避免覆盖示例详情
+        app.detail_aid = "999999"
+        app._apply_detail("999999", {
+            "id": "999999", "name": "示例漫画 A（示例数据）", "authors": "作者甲",
+            "tags": "同人、示例、标签", "pages": 88, "episodes": 1,
+            "views": 243315, "likes": 5526, "comments": 12, "pub": "2019-09-13",
+            "desc": "这是离线自检用的示例简介，用于验证详情侧栏的排版与封面显示。",
+        }, cover)
+        app.update_idletasks()
+        app.update()
+        grab(app, "grid_detail")
+        log_lines.append("detail: chk=%s mapped=%s aid=%s" % (
+            app.side_var.get(), bool(app.sidebar.winfo_ismapped()), app.detail_aid))
+        app.after(150, step2d)
+
+    def step2d():
+        app.side_chk.invoke()
+        app.update()
+        side_off = (not app.side_var.get()) and (not app.sidebar.winfo_ismapped())
+        app.grid_chk.invoke()
+        app.update()
+        grid_off = (not app.grid_var.get()) and (not app.grid_frame.winfo_ismapped()) \
+            and bool(app.list_frame.winfo_ismapped())
+        log_lines.append("toggle_back: side_off=%s grid_off=%s" % (side_off, grid_off))
+        app.grid_chk.invoke()             # 恢复封面视图，留给后续恢复现场
+        app.update()
+        app.after(150, step3)
+
+    def step3():
+        try:
+            app.open_settings()
+            app.update()
+            win = app._settings_win
+            if win is not None and win.winfo_exists():
+                ok = capture_window(int(win.winfo_id()), os.path.join(app_dir(), "uicheck_settings.png"))
+                log_lines.append(f"settings: shot={ok}")
+                win.destroy()
+        except Exception:
+            log_lines.append("settings: FAIL\n" + traceback.format_exc(limit=3))
+        app.after(150, step4)
+
+    def step4():
+        try:
+            app.open_records()
+            app.update()
+            win = app._records_win
+            if win is not None and win.winfo_exists():
+                ok = capture_window(int(win.winfo_id()), os.path.join(app_dir(), "uicheck_records.png"))
+                log_lines.append(f"records: shot={ok} rows={len(app.rec_tree.get_children())}")
+                win.destroy()
+        except Exception:
+            log_lines.append("records: FAIL\n" + traceback.format_exc(limit=3))
+        app.destroy()
+
+    app.after(1200, step1)
+    app.mainloop()
+    log_lines.append("UICHECK_DONE")
+    with open(os.path.join(app_dir(), "uicheck.log"), "w", encoding="utf-8") as f:
+        f.write("\n".join(log_lines))
+    return 0 if shots else 1
+
+
+def e2e(timeout_sec=900):
+    """端到端自检：真登录 → 拉收藏 → 勾 1 部 → 下载 → 截图，写 e2e.log。"""
+    log = []
+    app = App()
+    cred_path = os.path.join(app_dir(), "selftest_cred.json")
+    cred = {}
+    if os.path.exists(cred_path):
+        with open(cred_path, encoding="utf-8") as f:
+            cred = json.load(f)
+    app.user_var.set(cred.get("username", ""))
+    app.pwd_var.set(cred.get("password", ""))
+    state = {"phase": "login", "t0": time.time(), "album": ""}
+    done = {"flag": False}
+
+    def shoot(name):
+        try:
+            app.lift()
+            app.attributes("-topmost", True)
+            app.update()
+            capture_window(int(app.winfo_id()), os.path.join(app_dir(), f"e2e_{name}.png"))
+        except Exception:
+            log.append("shot fail " + traceback.format_exc(limit=2))
+
+    def finish():
+        done["flag"] = True
+        log.append("E2E_" + ("DONE" if not state.get("failed") else "FAIL"))
+        with open(os.path.join(app_dir(), "e2e.log"), "w", encoding="utf-8") as f:
+            f.write("\n".join(log))
+        try:
+            app.destroy()
+        except Exception:
+            pass
+
+    def tick():
+        if done["flag"]:
+            return
+        if time.time() - state["t0"] > timeout_sec:
+            state["failed"] = True
+            log.append("TIMEOUT in phase " + state["phase"])
+            finish()
+            return
+        try:
+            if state["phase"] == "login":
+                if app.fav_items:
+                    log.append(f"login_ok user={app.user} favorites={len(app.fav_items)} "
+                               f"rows={len(app.tree.get_children())}")
+                    shoot("favorites")
+                    album = app.fav_items[0]["album_id"]
+                    state["album"] = album
+                    app.checked = {album}
+                    app.refresh_view()
+                    state["phase"] = "download"
+                    app.download_checked()
+                elif not app.busy and app.login_btn["state"] == "normal" and app.login_status.cget("text"):
+                    state["failed"] = True
+                    log.append("login_failed: " + str(app.login_status.cget("text")))
+                    finish()
+                    return
+            elif state["phase"] == "download":
+                if not app.busy and app.dl_btn["state"] != "disabled":
+                    d = app._album_dir_of(state["album"]) or "-"
+                    n = count_images(d)
+                    rec = app.records.get(str(state["album"]), {})
+                    log.append(f"download_done album={state['album']} images={n} dir={d}")
+                    log.append(f"record chapters={rec.get('chapters')} images={rec.get('images')} "
+                               f"note={rec.get('note')}")
+                    if n == 0:
+                        state["failed"] = True
+                    shoot("downloaded")
+                    finish()
+                    return
+        except Exception:
+            state["failed"] = True
+            log.append("tick error:\n" + traceback.format_exc(limit=3))
+            finish()
+            return
+        app.after(600, tick)
+
+    app.after(800, tick)
+    app.after(1500, app.do_login)
+    app.mainloop()
+    if not os.path.exists(os.path.join(app_dir(), "e2e.log")):
+        with open(os.path.join(app_dir(), "e2e.log"), "w", encoding="utf-8") as f:
+            f.write("E2E_NO_LOG")
+    return 0 if "E2E_DONE" in "\n".join(log) else 1
+
+
+def main():
+    args = sys.argv[1:]
+    if "--selftest" in args:
+        cred = os.path.join(app_dir(), "selftest_cred.json")
+        user = pwd = ""
+        if os.path.exists(cred):
+            try:
+                with open(cred, encoding="utf-8") as f:
+                    c = json.load(f)
+                user, pwd = c.get("username", ""), c.get("password", "")
+            except Exception:
+                pass
+        sys.exit(selftest(user, pwd))
+
+    if "--uicheck" in args:
+        sys.exit(uicheck())
+
+    if "--e2e" in args:
+        sys.exit(e2e())
+
+    try:
+        app = App()
+        app.protocol("WM_DELETE_WINDOW", app.on_close)
+        app.mainloop()
+    except Exception:
+        _crash_dump("main")
+        try:
+            import tkinter.messagebox as _mb
+            _mb.showerror("启动失败",
+                          "程序启动时出错，详情已写入 crash.log：\n"
+                          + os.path.join(app_dir(), "crash.log"))
+        except Exception:
+            pass
+        raise
+
+
+if __name__ == "__main__":
+    main()

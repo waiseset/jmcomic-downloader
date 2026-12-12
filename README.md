@@ -6,6 +6,12 @@
 
 ![收藏列表](docs/screenshots/list.png)
 
+## 下载
+
+- 最新版：[Releases](https://github.com/waiseset/jmcomic-downloader/releases/latest) 里的 `JMComicDownloader_v1.3.5.zip`（exe + 使用说明 + 截图）
+- 只要程序本体：同页面的 `JMComicDownloader.exe`，单文件免安装
+- Windows 10/11，无需 Python 环境
+
 ## 功能
 
 - **收藏全量拉取**：多轮扫描补漏，专治 JM 镜像分页抖动（同一部出现两页、整页重复、接口 `total` 滞后），并在日志里报告 `total / got / passes / failed_pages`

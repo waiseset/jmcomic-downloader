@@ -51,7 +51,7 @@ from jmcomic import JmOption
 from jmcomic.jm_task_context import DownloadControl
 
 APP_NAME = "JMComic 收藏下载器"
-APP_VERSION = "1.3.5"
+APP_VERSION = "1.3.6"
 
 # 封面缩略图（列表封面视图 / 详情侧栏）尺寸
 THUMB_SIZE = (132, 176)      # 3:4 封面缩略图
@@ -143,13 +143,13 @@ def _crash_dump(tag=""):
 
 def default_config():
     return {
-        "config_ver": 2,
+        "config_ver": 3,
         "accounts": [],
         "out_dir": os.path.join(app_dir(), "downloads"),
         "suffix": ".png",
         # 下载引擎：同时下载的漫画部数 / 全局图片并发 / 每部的章节并发
         "album_workers": 4,
-        "image_threads": 48,
+        "image_threads": 64,
         "photo_threads": 8,
         "skip_exist": True,
         "fav_workers": 4,
@@ -176,16 +176,28 @@ def load_config():
     cfg.update(raw)
     if not isinstance(cfg.get("accounts"), list):
         cfg["accounts"] = []
-    # v1.0 的串行参数（image 16 / photo 3）不再适用：升级到异步引擎默认值一次
+    # 配置迁移。注意：必须看「原始文件里的版本」，因为 cfg=default_config() 已经带上了新版本号。
+    try:
+        raw_ver = int(raw.get("config_ver") or 1)
+    except Exception:
+        raw_ver = 1
     try:
         ver = int(cfg.get("config_ver") or 1)
     except Exception:
         ver = 1
-    if ver < 2:
+    if raw_ver <= 1:
+        # v1.0 的串行参数（image 16 / photo 3）不再适用：升级到异步引擎默认值
         cfg["album_workers"] = 4
-        cfg["image_threads"] = 48
+        cfg["image_threads"] = 64
         cfg["photo_threads"] = 8
-        cfg["config_ver"] = 2
+        cfg["config_ver"] = 3
+    elif ver < 3:
+        # v1.1-v1.3.5 的迁移判断有 bug，旧默认 16/3 没被升级过；这里补一次。
+        # 只改「仍是旧默认值」的配置，用户手动调过的并发数保持不动。
+        if cfg.get("image_threads") in (16, 48) and cfg.get("photo_threads") in (3, 8):
+            cfg["image_threads"] = 64
+            cfg["photo_threads"] = 8
+        cfg["config_ver"] = 3
     for k in ("album_workers", "image_threads", "photo_threads", "fav_workers"):
         try:
             cfg[k] = int(cfg[k])
@@ -649,7 +661,7 @@ def gather_favorites(fetch, first_page, total, total_pages, workers=4, log=None,
                    "failed_pages": len(failed), "complete": len(items) >= int(total or 0)}
 
 
-def build_option(user, pwd, out_dir, suffix=".png", image_threads=16, photo_threads=3,
+def build_option(user, pwd, out_dir, suffix=".png", image_threads=64, photo_threads=8,
                  rule="Bd_Aid_Pindex"):
     """统一构造 JmOption。
 
@@ -667,7 +679,7 @@ def build_option(user, pwd, out_dir, suffix=".png", image_threads=16, photo_thre
             "threading": {"image": int(image_threads), "photo": int(photo_threads)},
             "threading_batch_count": 5,
         },
-        "client": {"impl": "api", "postman": {"type": "curl_cffi"}},
+        "client": {"impl": "api", "postman": {"type": "curl_cffi"}, "timeout": 15, "retry_times": 4},
         "auth": {"username": user, "password": pwd},
     })
 
@@ -724,19 +736,137 @@ class DownloadStats:
 
 
 def make_counting_downloader(on_image):
-    """异步下载器子类：统计已落盘图片数，并用全局信号量兜住所有部加起来的图片并发。"""
+    """异步下载器子类：
+
+    - 统计已落盘图片数，并用全局信号量兜住所有部加起来的图片并发；
+    - 复用同一份 AsyncJmcomicClient（连接池 / 域名失败统计 / cookie 跨部共享）；
+    - 信号量只包住「图片下载」，解密 + PNG 编码放到信号量外，让下一张图立刻开始拉。
+    """
     from jmcomic.jm_async_downloader import JmAsyncDownloader
+    from jmcomic.common import suffix_not_equal
 
     class CountingDownloader(JmAsyncDownloader):
-        global_sem = None  # asyncio.Semaphore，运行前注入
+        global_sem = None        # asyncio.Semaphore，运行前注入
+        shared_client = None     # 所有部共用的 AsyncJmcomicClient
+        domain_lock = None       # 首次下载前探测图片域名用
+        domains_checked = False
+        healthy_domains = None   # 探测通过的图片域名，按轮询分发
+        rr_index = 0
+
+        @classmethod
+        async def _ensure_domains_healthy(cls, img_url):
+            """首次下载前并发探测图片 CDN 域名（单次 2.5s 封顶），把连不上的记成高失败数，
+            并返回可用域名列表，之后按轮询把图片分散到各可用域名，避免全部挤在同一个 CDN。"""
+            if cls.domains_checked:
+                return
+            async with cls.domain_lock:
+                if cls.domains_checked:
+                    return
+                try:
+                    from jmcomic import JmModuleConfig
+                    from jmcomic.jm_toolkit import JmcomicText
+                    info = JmcomicText.parse_jm_media_url(img_url, prefer_original=False)
+                    client = cls.shared_client
+                    if info and client is not None and getattr(client, "_session", None) is not None:
+                        path, candidates = info
+                        headers = {**JmModuleConfig.APP_HEADERS_TEMPLATE,
+                                   **JmModuleConfig.APP_HEADERS_IMAGE}
+                        async def probe(dom):
+                            try:
+                                r = await client._session.get(
+                                    f"https://{dom}{path}", headers=headers, timeout=2.5)
+                                return dom, (r.status_code == 200 and len(r.content) > 0)
+                            except Exception:
+                                return dom, False
+                        results = await asyncio.gather(*[probe(d) for d in candidates])
+                        fail = client._image_domain_fail_count
+                        healthy = []
+                        for dom, ok in results:
+                            fail[dom] = 0 if ok else 1000
+                            if ok:
+                                healthy.append(dom)
+                        cls.healthy_domains = healthy or list(candidates)
+                except Exception:
+                    pass
+                finally:
+                    cls.domains_checked = True
+
+        @classmethod
+        def _rotate_domain(cls):
+            """按轮询取下一个可用域名并放到候选列表首位。"""
+            try:
+                hd = cls.healthy_domains
+                if not hd:
+                    return
+                dom = hd[cls.rr_index % len(hd)]
+                cls.rr_index += 1
+                from jmcomic import JmModuleConfig
+                lst = list(JmModuleConfig.DOMAIN_IMAGE_LIST)
+                if dom in lst:
+                    i = lst.index(dom)
+                    JmModuleConfig.DOMAIN_IMAGE_LIST = lst[i:] + lst[:i]
+            except Exception:
+                pass
+
+        async def __aenter__(self):
+            if CountingDownloader.shared_client is not None:
+                self.client = CountingDownloader.shared_client
+                return self
+            return await super().__aenter__()
+
+        async def __aexit__(self, exc_type, exc_val, exc_tb):
+            self.shutdown()     # 只关自己的解码线程池；共享 client 由 _download_all 统一关
+            if CountingDownloader.shared_client is None:
+                await super().__aexit__(exc_type, exc_val, exc_tb)
+            return None
 
         async def _download_single_image(self, image):
-            sem = CountingDownloader.global_sem
-            if sem is None:
-                await super()._download_single_image(image)
+            img_save_path = self.option.decide_image_filepath(image)
+            image.save_path = img_save_path
+            image.exists = os.path.exists(img_save_path)
+            image.cache = self.option.decide_download_cache(image)
+
+            await self.before_image(image, img_save_path)
+            if image.skip:
                 return
-            async with sem:
-                await super()._download_single_image(image)
+            if image.cache and image.exists:
+                await self.after_image(image, img_save_path)
+                return
+
+            decode_image = self.option.decide_download_image_decode(image)
+            await CountingDownloader._ensure_domains_healthy(image.download_url)
+            CountingDownloader._rotate_domain()
+            sem = CountingDownloader.global_sem
+            async with self._image_semaphore:
+                if sem is not None:
+                    async with sem:
+                        self.raise_if_cancelled()
+                        img_resp = await self.client.get_jm_image(image.download_url)
+                else:
+                    self.raise_if_cancelled()
+                    img_resp = await self.client.get_jm_image(image.download_url)
+            img_bytes = img_resp.content
+
+            # 下载信号量已释放，解码/编码在解码线程池里并行进行
+            if decode_image and image.scramble_id:
+                await self._run_in_decode_pool(
+                    self._decode_and_save,
+                    img_bytes,
+                    int(image.scramble_id),
+                    int(image.aid),
+                    image.img_file_name,
+                    img_save_path,
+                )
+            else:
+                img_url = image.download_url
+                qi = img_url.find("?")
+                if qi != -1:
+                    img_url = img_url[:qi]
+                need_convert = suffix_not_equal(img_url, img_save_path)
+                await self._run_in_decode_pool(
+                    self._save_raw, img_bytes, img_save_path, need_convert)
+
+            await self.after_image(image, img_save_path)
 
         async def after_image(self, image, img_save_path):
             await super().after_image(image, img_save_path)
@@ -763,7 +893,7 @@ async def _download_all(user, pwd, out_dir, targets, cfg, queue_, stop_event, st
     整理成「漫画名/图片」或「漫画名/第N话/图片」，并写入下载记录。
     """
     album_workers = max(1, int(cfg.get("album_workers", 4)))
-    per_album_images = max(4, int(cfg.get("image_threads", 48)))
+    per_album_images = max(4, int(cfg.get("image_threads", 64)))
     photo_threads = max(1, int(cfg.get("photo_threads", 8)))
     global_images = min(256, per_album_images * album_workers)
     suffix = cfg.get("suffix", ".png")
@@ -772,13 +902,29 @@ async def _download_all(user, pwd, out_dir, targets, cfg, queue_, stop_event, st
 
     option = build_option(user, pwd, staging_root, suffix=suffix,
                           image_threads=per_album_images, photo_threads=photo_threads)
-    await option.login_with_option_auth_async()
+    if user and pwd:
+        await option.login_with_option_auth_async()
 
     total = len(targets)
     album_sem = asyncio.Semaphore(album_workers)
     CountingDownloader = make_counting_downloader(lambda: _bump(stats, queue_))
     CountingDownloader.global_sem = asyncio.Semaphore(global_images)
+    shared_client = option.new_jm_async_client(max_clients=global_images)
+    await shared_client.setup()
+    CountingDownloader.shared_client = shared_client
+    CountingDownloader.domain_lock = asyncio.Lock()
+    CountingDownloader.domains_checked = False
+    CountingDownloader.healthy_domains = None
+    CountingDownloader.rr_index = 0
     control = DownloadControl()
+
+    def refresh_shared_cookies():
+        try:
+            cookies = option.resolve_auth_cookies()
+            if cookies:
+                shared_client["cookies"] = cookies
+        except Exception:
+            pass
 
     async def watch_stop():
         while not stop_event.is_set():
@@ -834,7 +980,9 @@ async def _download_all(user, pwd, out_dir, targets, cfg, queue_, stop_event, st
                     queue_.put(("log", f"[{idx}/{total}] 第 {attempt} 次失败 {aid}: {type(e).__name__}: {str(e)[:120]}"))
                     await asyncio.sleep(min(2 * attempt, 6))
                     try:
-                        await option.login_with_option_auth_async(force=True)
+                        if user and pwd:
+                            await option.login_with_option_auth_async(force=True)
+                            refresh_shared_cookies()
                     except Exception:
                         pass
             stats.fail += 1
@@ -846,6 +994,11 @@ async def _download_all(user, pwd, out_dir, targets, cfg, queue_, stop_event, st
         await asyncio.gather(*[one(i, aid, title) for i, (aid, title) in enumerate(targets, 1)])
     finally:
         watcher.cancel()
+        CountingDownloader.shared_client = None
+        try:
+            await shared_client.close()
+        except Exception:
+            pass
 
 
 def _bump(stats, queue_):
@@ -1052,7 +1205,7 @@ class App(tk.Tk):
         return build_option(
             user, pwd, out_dir,
             suffix=self.cfg.get("suffix", ".png"),
-            image_threads=max(4, int(self.cfg.get("image_threads", 48))),
+            image_threads=max(4, int(self.cfg.get("image_threads", 64))),
             photo_threads=max(1, int(self.cfg.get("photo_threads", 8))),
         )
 
@@ -1791,8 +1944,8 @@ class App(tk.Tk):
         ttk.Label(body, text="1-8，网络差时调小", style="Sub.TLabel").grid(row=2, column=2, sticky="w", padx=(6, 0))
 
         ttk.Label(body, text="每部图片并发").grid(row=3, column=0, sticky="e", padx=(0, 8), pady=6)
-        images_var = tk.StringVar(value=str(self.cfg.get("image_threads", 48)))
-        ttk.Spinbox(body, from_=8, to=96, increment=4, textvariable=images_var, width=8).grid(
+        images_var = tk.StringVar(value=str(self.cfg.get("image_threads", 64)))
+        ttk.Spinbox(body, from_=8, to=128, increment=4, textvariable=images_var, width=8).grid(
             row=3, column=1, sticky="w", pady=6)
         ttk.Label(body, text="单部内部并行下载的图片数", style="Sub.TLabel").grid(
             row=3, column=2, sticky="w", padx=(6, 0))
@@ -1806,8 +1959,8 @@ class App(tk.Tk):
         ttk.Checkbutton(body, text="跳过已下载的漫画（目录里已有图片就跳过）",
                         variable=skip_var).grid(row=5, column=1, columnspan=2, sticky="w", pady=(8, 0))
 
-        note = ("提示：速度快慢主要看「每部图片并发」，48 已接近接口上限；"
-                "若日志里大量失败重试，把它降到 24-32 更稳。")
+        note = ("提示：速度快慢主要看「每部图片并发」，默认 64；"
+                "若日志里大量失败重试，把它降到 32-48 更稳。")
         ttk.Label(body, text=note, style="Sub.TLabel", wraplength=520, justify="left").grid(
             row=6, column=0, columnspan=3, sticky="w", pady=(10, 0))
 

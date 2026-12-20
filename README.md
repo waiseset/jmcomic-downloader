@@ -8,7 +8,7 @@
 
 ## 下载
 
-- 最新版：[Releases](https://github.com/waiseset/jmcomic-downloader/releases/latest) 里的 `JMComicDownloader_v1.3.5.zip`（exe + 使用说明 + 截图）
+- 最新版：[Releases](https://github.com/waiseset/jmcomic-downloader/releases/latest) 里的 `JMComicDownloader_v1.3.6.zip`（exe + 使用说明 + 截图）
 - 只要程序本体：同页面的 `JMComicDownloader.exe`，单文件免安装
 - Windows 10/11，无需 Python 环境
 
@@ -19,7 +19,7 @@
 - **独立下载记录**：`records.json` 自动记录每部（话数、图片数、时间、目录），支持导出 / 导入 JSON 与 CSV、手动按序号或相册 ID 添加、`只看未下载` 过滤
 - **详情侧栏**（默认关闭）：封面、作者、页数 / 话数、热度、上传日期、标签、简介、已下载状态，一键下载当前这部
 - **目录结构**：只有一话 → `下载目录\漫画名\00001.png`；多话 → `下载目录\漫画名\第1话\00001.png`、`第2话\…`
-- **并发可调**：默认每部 48 张图、4 部并行，实测约 12 张/秒；网络差或日志里失败重试多就把「每部图片并发」降到 24–32
+- **并发可调**：默认每部 64 张图、4 部并行，内置图片 CDN 域名探测与轮询分发；网络差或日志里失败重试多就把「每部图片并发」降到 32–48
 - **中断可续**：已下载的图片会被跳过；`停止` 只停当前任务，已下的保留
 
 ## 界面
@@ -98,7 +98,7 @@ python jm_gui.py --e2e        # 端到端：登录 → 拉收藏 → 下载第�
 | `out_dir` | 下载根目录 |
 | `suffix` | 图片格式，`.png` / `.jpg` / `.webp` |
 | `album_workers` | 同时下载几部（默认 4） |
-| `image_threads` | 每部内部图片并发（默认 48，越大越快也越容易被限流） |
+| `image_threads` | 每部内部图片并发（默认 64，越大越快也越容易被限流） |
 | `photo_threads` | 单部多章节的并行数（默认 8） |
 | `skip_downloaded` | 跳过已有图片 |
 | `only_new` / `sort_mode` / `view_mode` | 界面状态记忆 |

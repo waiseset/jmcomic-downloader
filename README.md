@@ -4,13 +4,15 @@
 
 无命令行、无浏览器插件，双击 exe 就能用；账号密码只保存在本机 `config.json`（密码做混淆后落盘），不上传任何服务器。
 
+> **v1.4.0**：界面改用 HTML/CSS/JS + WebView2（圆角卡片、居中搜索框、左侧资料库、封面宫格/列表、右侧详情抽屉、居中弹窗），提供 柔光 / 石墨 / 苔绿 三套主题；后端（登录、收藏、下载引擎、记录、观看）沿用原 Python 代码。需要系统带 WebView2 Runtime（Win11 自带，Win10 一般随 Edge 已装）。
+
 ![收藏列表](docs/screenshots/list.png)
 
 ![全网搜索 + 收藏状态](docs/screenshots/search.png)
 
 ## 下载
 
-- 最新版：[Releases](https://github.com/waiseset/jmcomic-downloader/releases/latest) 里的 `JMComicDownloader_v1.3.9.zip`（exe + 使用说明 + 截图）
+- 最新版：[Releases](https://github.com/waiseset/jmcomic-downloader/releases/latest) 里的 `JMComicDownloader_v1.4.0.zip`（exe + 使用说明 + 截图）
 - 只要程序本体：同页面的 `JMComicDownloader.exe`，单文件免安装
 - Windows 10/11，无需 Python 环境
 
@@ -30,21 +32,23 @@
 
 ## 界面
 
-| 登录 | 封面宫格 |
+| 登录 | 柔光（亮色） |
 | --- | --- |
-| ![登录](docs/screenshots/login.png) | ![宫格](docs/screenshots/grid.png) |
+| ![登录](docs/screenshots/login.png) | ![柔光](docs/screenshots/grid.png) |
 
-| 详情侧栏 | 下载记录 |
+| 石墨（暗色） | 列表视图 |
 | --- | --- |
-| ![详情](docs/screenshots/detail.png) | ![记录](docs/screenshots/records.png) |
+| ![石墨](docs/screenshots/dark.png) | ![列表](docs/screenshots/list.png) |
 
-| 设置 | 外观主题 |
+| 详情抽屉 | 全网搜索 |
 | --- | --- |
-| ![设置](docs/screenshots/settings.png) | ![外观](docs/screenshots/appear.png) |
+| ![详情](docs/screenshots/detail.png) | ![搜索](docs/screenshots/search.png) |
 
-| 石墨（暗色） | 苔绿 |
+| 观看模式 | 下载记录 |
 | --- | --- |
-| ![石墨](docs/screenshots/dark.png) | ![苔绿](docs/screenshots/moss.png) |
+| ![观看](docs/screenshots/watch.png) | ![记录](docs/screenshots/records.png) |
+
+设置弹窗（左侧 常规 / 下载 / 外观 / 数据）：![设置](docs/screenshots/settings.png)
 
 ## 使用
 
@@ -85,8 +89,9 @@
 
 ```bash
 pip install jmcomic pyinstaller pillow
-python jm_gui.py            # 源码直接跑
-python build_exe.py         # 打包单文件 exe → dist/JMComicDownloader.exe
+python jm_web.py            # 源码直接跑（v1.4 新界面，WebView2）
+python build_web.py         # 打包单文件 exe → dist/JMComicDownloader.exe
+python jm_gui.py            # 旧版 Tk 界面（保留）
 ```
 
 自检参数（开发用）：

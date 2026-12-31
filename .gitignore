@@ -21,6 +21,12 @@ __pycache__/
 venv/
 
 # ---- 本地开发/截图临时件 ----
+.dsh-vision-router/
+shots_web/
+shot_*.png
+shot_sel.html
+wvtest.png
+e2e_out.txt
 uicheck_*.png
 v13*_*.png
 e2e_*.png

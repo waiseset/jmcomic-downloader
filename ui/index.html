@@ -1,0 +1,339 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>JMComic 收藏下载器</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute">
+  <symbol id="i-grid" viewBox="0 0 24 24"><rect x="3.5" y="3.5" width="7" height="7" rx="1.6"/><rect x="13.5" y="3.5" width="7" height="7" rx="1.6"/><rect x="3.5" y="13.5" width="7" height="7" rx="1.6"/><rect x="13.5" y="13.5" width="7" height="7" rx="1.6"/></symbol>
+  <symbol id="i-list" viewBox="0 0 24 24"><path d="M8 6h12M8 12h12M8 18h12"/><circle cx="4" cy="6" r="1"/><circle cx="4" cy="12" r="1"/><circle cx="4" cy="18" r="1"/></symbol>
+  <symbol id="i-star" viewBox="0 0 24 24"><path d="M12 3.2l2.7 5.6 6.1.9-4.4 4.3 1 6.1-5.4-2.9-5.4 2.9 1-6.1-4.4-4.3 6.1-.9z"/></symbol>
+  <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 1.8"/></symbol>
+  <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3.5 7.5a1.5 1.5 0 011.5-1.5h4l2 2h8a1.5 1.5 0 011.5 1.5v8A1.5 1.5 0 0119 19H5a1.5 1.5 0 01-1.5-1.5z"/></symbol>
+  <symbol id="i-gear" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 2.8v2.4M12 18.8v2.4M2.8 12h2.4M18.8 12h2.4M5.5 5.5l1.7 1.7M16.8 16.8l1.7 1.7M18.5 5.5l-1.7 1.7M7.2 16.8l-1.7 1.7"/></symbol>
+  <symbol id="i-rec" viewBox="0 0 24 24"><path d="M5 4.5h14v15H5z"/><path d="M9 9h6M9 12.5h6M9 16h4"/></symbol>
+  <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.5 4.5"/></symbol>
+  <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M19.5 12a7.5 7.5 0 11-2.2-5.3"/><path d="M19.5 4.5v4h-4"/></symbol>
+  <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 4v10M8 10.5l4 4 4-4M5 19.5h14"/></symbol>
+  <symbol id="i-play" viewBox="0 0 24 24"><path d="M7 4.5l12 7.5-12 7.5z"/></symbol>
+  <symbol id="i-close" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><path d="M4.5 12.5l5 5L19.5 7"/></symbol>
+  <symbol id="i-trash" viewBox="0 0 24 24"><path d="M4.5 7h15M9 7V4.5h6V7M6.5 7l1 12.5h9l1-12.5M10 11v5M14 11v5"/></symbol>
+  <symbol id="i-moon" viewBox="0 0 24 24"><path d="M20 14.2A8.2 8.2 0 019.8 4a8.5 8.5 0 1010.2 10.2z"/></symbol>
+  <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2.5v2.2M12 19.3v2.2M2.5 12h2.2M19.3 12h2.2M5.2 5.2l1.6 1.6M17.2 17.2l1.6 1.6M18.8 5.2l-1.6 1.6M6.8 17.2l-1.6 1.6"/></symbol>
+  <symbol id="i-back" viewBox="0 0 24 24"><path d="M14.5 5.5L8 12l6.5 6.5"/></symbol>
+</svg>
+
+<div id="frame">
+  <!-- ───────────── 标题栏 ───────────── -->
+  <header id="titlebar">
+    <div class="brand">
+      <span class="mark"><i></i><i></i><i></i><i></i></span>
+      <span class="brand-name">JMComic</span>
+      <span class="ver" id="verText">v1.4.0</span>
+    </div>
+    <div class="tb-center">
+      <div class="searchbox" id="searchbox">
+        <svg class="ico"><use href="#i-search"/></svg>
+        <input id="searchInput" type="text" spellcheck="false" autocomplete="off"
+               placeholder="搜索名称或描述（回车搜全网）">
+        <button id="searchClear" class="s-clear hidden" title="清空">×</button>
+      </div>
+    </div>
+    <div class="tb-right">
+      <button id="themeBtn" class="icon-btn" title="切换深浅色">
+        <svg class="ico"><use href="#i-moon"/></svg>
+      </button>
+      <div class="winbtns">
+        <button id="winMin" class="winbtn" title="最小化"><i class="w-min"></i></button>
+        <button id="winMax" class="winbtn" title="最大化"><i class="w-max"></i></button>
+        <button id="winClose" class="winbtn close" title="关闭"><i class="w-close"></i></button>
+      </div>
+    </div>
+  </header>
+
+  <!-- ───────────── 主体 ───────────── -->
+  <div id="workspace">
+    <aside id="sidebar">
+      <nav id="nav">
+        <button class="nav-item" data-nav="all">
+          <svg class="ico"><use href="#i-grid"/></svg>
+          <span class="nav-label">全部收藏</span><span class="nav-count" id="cntAll">0</span>
+        </button>
+        <button class="nav-item" data-nav="undone">
+          <svg class="ico"><use href="#i-clock"/></svg>
+          <span class="nav-label">未下载</span><span class="nav-count" id="cntUndone">0</span>
+        </button>
+        <button class="nav-item" data-nav="done">
+          <svg class="ico"><use href="#i-check"/></svg>
+          <span class="nav-label">已下载</span><span class="nav-count" id="cntDone">0</span>
+        </button>
+      </nav>
+
+      <div class="side-title">分类</div>
+      <div id="catList" class="cat-list"></div>
+
+      <div class="grow"></div>
+      <div class="side-foot">
+        <button class="nav-item" id="openSearch">
+          <svg class="ico"><use href="#i-search"/></svg>
+          <span class="nav-label">全网搜索</span>
+        </button>
+        <button class="nav-item" id="openRecords">
+          <svg class="ico"><use href="#i-rec"/></svg>
+          <span class="nav-label">下载记录</span>
+        </button>
+        <button class="nav-item" id="openSettings">
+          <svg class="ico"><use href="#i-gear"/></svg>
+          <span class="nav-label">设置</span>
+        </button>
+      </div>
+      <div class="account">
+        <span class="dot"></span>
+        <span id="accountName" class="acc-name">未登录</span>
+        <button id="logoutBtn" class="acc-btn" title="切换账号">⇄</button>
+      </div>
+    </aside>
+
+    <main id="main">
+      <div id="head">
+        <div class="head-left">
+          <div class="kicker" id="kicker">Library</div>
+          <div class="head-row">
+            <h1 id="pageTitle">全部收藏</h1>
+            <span class="chip" id="chipCount">0 部</span>
+          </div>
+        </div>
+        <div class="head-right" id="headRight"></div>
+      </div>
+
+      <div id="toolbar">
+        <div class="seg" id="viewSeg">
+          <button data-view="grid" class="on" title="封面视图"><svg class="ico"><use href="#i-grid"/></svg></button>
+          <button data-view="list" title="列表视图"><svg class="ico"><use href="#i-list"/></svg></button>
+        </div>
+        <select id="sortSel" class="pill-select" title="排序">
+          <option value="time_desc">收藏时间 ↓</option>
+          <option value="time_asc">收藏时间 ↑</option>
+          <option value="title">标题</option>
+          <option value="author">作者</option>
+        </select>
+        <label class="check"><input type="checkbox" id="onlyNew"><span>只看未下载</span></label>
+        <div class="grow"></div>
+        <button class="btn hidden" id="backFav"><svg class="ico"><use href="#i-back"/></svg>返回收藏</button>
+        <button class="btn" id="refreshBtn"><svg class="ico"><use href="#i-refresh"/></svg>刷新收藏</button>
+      </div>
+
+      <div id="dlBar" class="dlbar hidden">
+        <div class="dlprog"><i id="dlFill"></i></div>
+        <span id="dlText">下载中…</span>
+        <button class="btn small" id="dlStop">停止</button>
+      </div>
+
+      <div id="content">
+        <div id="grid" class="grid"></div>
+        <div id="list" class="list hidden"></div>
+        <div id="empty" class="empty hidden"></div>
+        <div id="loading" class="loading hidden"><span class="spinner"></span><span id="loadingText">正在加载…</span></div>
+      </div>
+
+      <div id="status"><span id="statusText">就绪</span></div>
+    </main>
+  </div>
+
+  <!-- 选中操作条 -->
+  <div id="selbar" class="selbar hidden">
+    <span class="s-count"><b id="selNum">0</b> 部已选</span>
+    <button class="btn primary" id="selDownload"><svg class="ico"><use href="#i-download"/></svg>下载所选</button>
+    <button class="btn" id="selMark">标记已下载</button>
+    <button class="btn ghost" id="selClear">取消选择</button>
+  </div>
+
+  <!-- 详情抽屉 -->
+  <div id="drawerMask" class="mask hidden"></div>
+  <aside id="detail" class="detail">
+    <div class="detail-head">
+      <span>漫画详情</span>
+      <button class="icon-btn" id="detailClose" title="关闭"><svg class="ico"><use href="#i-close"/></svg></button>
+    </div>
+    <div class="detail-body" id="detailBody"></div>
+  </aside>
+
+  <!-- 观看 -->
+  <div id="watch" class="watch hidden">
+    <div class="watch-top">
+      <div class="watch-title" id="watchTitle"></div>
+      <select id="watchCh" class="watch-sel"></select>
+      <div class="watch-page" id="watchPage">1 / 1</div>
+      <button class="icon-btn" id="watchClose" title="关闭 (Esc)"><svg class="ico"><use href="#i-close"/></svg></button>
+    </div>
+    <div class="watch-body" id="watchBody">
+      <button class="wnav left" id="watchPrev" title="上一页 (←)">‹</button>
+      <img id="watchImg" alt="">
+      <div id="watchSpin" class="spinner hidden"></div>
+      <button class="wnav right" id="watchNext" title="下一页 (→)">›</button>
+    </div>
+  </div>
+
+  <!-- 下载记录 -->
+  <div id="modalRecords" class="modal hidden">
+    <div class="sheet wide">
+      <header class="sheet-head">
+        <h2>下载记录</h2>
+        <span class="sub" id="recPath"></span>
+        <button class="icon-btn" data-close="modalRecords"><svg class="ico"><use href="#i-close"/></svg></button>
+      </header>
+      <div class="rec-top">
+        <input id="recAdd" type="text" placeholder="手动添加：序号 / 相册ID，如 3, 12, 1493118">
+        <button class="btn primary" id="recAddBtn">添加</button>
+        <button class="btn" id="recCheckedBtn">添加当前勾选</button>
+        <div class="grow"></div>
+        <button class="btn" id="recExport">导出…</button>
+        <button class="btn" id="recImport">导入…</button>
+      </div>
+      <div class="rec-wrap">
+        <table class="rec-table">
+          <thead><tr>
+            <th style="width:90px">相册ID</th><th>标题</th><th style="width:54px">话数</th>
+            <th style="width:54px">图片</th><th style="width:150px">下载时间</th><th style="width:34%">目录</th><th style="width:44px"></th>
+          </tr></thead>
+          <tbody id="recBody"></tbody>
+        </table>
+        <div id="recEmpty" class="rec-empty hidden">还没有下载记录。下载完成会自动记录，也可以手动添加。</div>
+      </div>
+      <footer class="sheet-foot">
+        <span class="sub" id="recCount">0 条记录</span>
+        <div class="grow"></div>
+        <button class="btn danger" id="recClear">清空全部</button>
+        <button class="btn" data-close="modalRecords">关闭</button>
+      </footer>
+    </div>
+  </div>
+
+  <!-- 设置 -->
+  <div id="modalSettings" class="modal hidden">
+    <div class="sheet wide">
+      <header class="sheet-head">
+        <h2>设置</h2>
+        <div class="grow"></div>
+        <button class="icon-btn" data-close="modalSettings"><svg class="ico"><use href="#i-close"/></svg></button>
+      </header>
+      <div class="set-body">
+        <nav class="set-nav" id="setNav">
+          <button data-page="general" class="on">常规</button>
+          <button data-page="download">下载</button>
+          <button data-page="appearance">外观</button>
+          <button data-page="data">数据</button>
+        </nav>
+        <div class="set-pages">
+          <section data-page="general">
+            <h3>常规</h3>
+            <p class="sub">下载目录与图片格式</p>
+            <label class="f-label">下载目录</label>
+            <div class="f-row">
+              <input id="setOutDir" type="text" readonly>
+              <button class="btn" id="setBrowse">浏览…</button>
+            </div>
+            <label class="f-label">图片格式</label>
+            <select id="setSuffix" class="f-select">
+              <option value=".png">PNG（推荐，无损转码）</option>
+              <option value=".jpg">JPG（体积更小）</option>
+              <option value="">原格式（不转码）</option>
+            </select>
+            <label class="check f-check"><input type="checkbox" id="setSkip"><span>跳过已下载的漫画（目录里已有图片就跳过）</span></label>
+          </section>
+          <section data-page="download" class="hidden">
+            <h3>下载</h3>
+            <p class="sub">并发越高越快，但接口会限流；失败多时把图片并发降到 24–32</p>
+            <div class="f-grid">
+              <div><label class="f-label">同时下载部数</label><input id="setAlbum" type="number" min="1" max="8"></div>
+              <div><label class="f-label">每部图片并发</label><input id="setImg" type="number" min="4" max="96"></div>
+              <div><label class="f-label">每部章节并发</label><input id="setPhoto" type="number" min="1" max="8"></div>
+              <div><label class="f-label">收藏抓取并发</label><input id="setFav" type="number" min="1" max="8"></div>
+            </div>
+            <label class="check f-check"><input type="checkbox" id="setOnlyNew"><span>默认只看未下载</span></label>
+          </section>
+          <section data-page="appearance" class="hidden">
+            <h3>外观</h3>
+            <p class="sub">主题会立即应用到整个界面</p>
+            <div class="theme-cards">
+              <button class="theme-card" data-theme="light">
+                <div class="swatches"><i style="background:#F8F8F9"></i><i style="background:#F0F0F1"></i><i style="background:#FFFFFF"></i><i style="background:#3A3D42"></i><i style="background:#EE9B4E"></i></div>
+                <div class="tc-name">柔光</div>
+                <div class="tc-desc">柔和灰白 + 深色选中态，适合白天</div>
+                <div class="tc-mark">✓ 当前</div>
+              </button>
+              <button class="theme-card" data-theme="dark">
+                <div class="swatches"><i style="background:#18191B"></i><i style="background:#111214"></i><i style="background:#202225"></i><i style="background:#E5E6E9"></i><i style="background:#E9A25C"></i></div>
+                <div class="tc-name">石墨</div>
+                <div class="tc-desc">炭灰层次 + 浅色选中态，夜间不刺眼</div>
+                <div class="tc-mark">✓ 当前</div>
+              </button>
+            </div>
+          </section>
+          <section data-page="data" class="hidden">
+            <h3>数据</h3>
+            <p class="sub">下载目录、封面缓存与本地记录</p>
+            <div class="f-row">
+              <button class="btn" id="setOpenOut">打开下载目录</button>
+              <button class="btn" id="setOpenCovers">打开封面缓存</button>
+              <button class="btn" id="setClearCovers">清空封面缓存</button>
+            </div>
+            <div class="hint">下载记录保存在程序目录的 records.json；可在「下载记录」里导出 / 导入。</div>
+          </section>
+        </div>
+      </div>
+      <footer class="sheet-foot">
+        <div class="grow"></div>
+        <button class="btn primary" id="setSave">保存</button>
+        <button class="btn" data-close="modalSettings">取消</button>
+      </footer>
+    </div>
+  </div>
+
+  <!-- 登录 -->
+  <div id="login" class="login">
+    <button id="loginTheme" class="icon-btn login-theme" title="切换深浅色">
+      <svg class="ico"><use href="#i-moon"/></svg>
+    </button>
+    <div class="login-card">
+      <div class="brand big">
+        <span class="mark"><i></i><i></i><i></i><i></i></span>
+        <span class="brand-name">JMComic</span>
+      </div>
+      <h1>欢迎回来</h1>
+      <p class="sub">登录后管理收藏、下载与观看</p>
+      <label class="f-label">账号</label>
+      <div class="field">
+        <input id="loginUser" list="accList" type="text" placeholder="JM 账号" autocomplete="off">
+        <datalist id="accList"></datalist>
+      </div>
+      <label class="f-label">密码</label>
+      <div class="field">
+        <input id="loginPwd" type="password" placeholder="密码">
+        <button id="eyeBtn" class="ghost" type="button">显示</button>
+      </div>
+      <label class="check"><input type="checkbox" id="loginRemember" checked><span>记住本机</span></label>
+      <button id="loginBtn" class="btn primary block">登 录</button>
+      <div id="loginMsg" class="msg"></div>
+    </div>
+    <div class="login-foot">账号资料只保存在本机 · 数据来自你登录的 JM 账号 · <span id="loginVer">v1.4.0</span></div>
+  </div>
+
+  <div id="toast" class="toast"></div>
+  <div id="ctx" class="ctx hidden"></div>
+  <div class="rz" data-edge="left"></div>
+  <div class="rz" data-edge="right"></div>
+  <div class="rz" data-edge="top"></div>
+  <div class="rz" data-edge="bottom"></div>
+  <div class="rz" data-edge="topleft"></div>
+  <div class="rz" data-edge="topright"></div>
+  <div class="rz" data-edge="bottomleft"></div>
+  <div class="rz" data-edge="bottomright"></div>
+</div>
+<script src="app.js"></script>
+</body>
+</html>

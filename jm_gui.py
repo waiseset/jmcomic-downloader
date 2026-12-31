@@ -51,7 +51,7 @@ from jmcomic import JmOption
 from jmcomic.jm_task_context import DownloadControl
 
 APP_NAME = "JMComic 收藏下载器"
-APP_VERSION = "1.3.6"
+APP_VERSION = "1.3.7"
 
 # 封面缩略图（列表封面视图 / 详情侧栏）尺寸
 THUMB_SIZE = (132, 176)      # 3:4 封面缩略图
@@ -1021,6 +1021,684 @@ def run_download_batch(user, pwd, out_dir, targets, cfg, queue_, stop_event):
 
 
 # ------------------------------------------------------------------ 主程序
+
+# ------------------------------------------------------------------ 观看模式
+def decode_jm_image_memory(data, image_detail=None):
+    """把 JM 图片字节解码成 PIL.Image（含顺序还原），全程在内存中完成，不落盘。"""
+    from jmcomic import JmImageTool
+    img = JmImageTool.open_image(data)
+    img.load()
+    if img.mode not in ("RGB", "RGBA"):
+        img = img.convert("RGB")
+    num = 0
+    if image_detail is not None:
+        try:
+            num = int(JmImageTool.get_num_by_detail(image_detail))
+        except Exception:
+            num = 0
+    if num and num > 1:
+        w, h = img.size
+        out = Image.new(img.mode, (w, h))
+        over = h % num
+        step = h // num
+        for i in range(num):
+            move = step
+            y_src = h - (move * (i + 1)) - over
+            y_dst = move * i
+            if i == 0:
+                move += over
+            else:
+                y_dst += over
+            out.paste(img.crop((0, y_src, w, y_src + move)), (0, y_dst))
+        img = out
+    return img
+
+
+def fit_image_to_box(img, box_w, box_h):
+    if box_w <= 1 or box_h <= 1:
+        return img
+    w, h = img.size
+    scale = min(box_w / max(1, w), box_h / max(1, h))
+    nw, nh = max(1, int(w * scale)), max(1, int(h * scale))
+    if (nw, nh) == (w, h):
+        return img
+    return img.resize((nw, nh), Image.LANCZOS)
+
+
+def _natural_key(s):
+    return [int(t) if t.isdigit() else t.lower() for t in re.split(r"(\d+)", str(s))]
+
+
+class ReaderWindow(tk.Toplevel):
+    """观看模式：本地已下载优先直接读图；未下载则在线边下边看（内存缓存 + 预取）。"""
+
+    BG = "#141414"
+    BAR_BG = "#1f1f1f"
+
+    def __init__(self, app, aid, title=""):
+        super().__init__(app)
+        self.app = app
+        self.aid = str(aid)
+        try:
+            self.title_text = title or app._title_of(self.aid) or self.aid
+        except Exception:
+            self.title_text = title or self.aid
+        self.title(f"观看 - {self.title_text[:60]}")
+        self.configure(bg=self.BG)
+        self.geometry("1000x900")
+        self.minsize(520, 400)
+
+        self.q = queue.Queue()
+        self.loop = None
+        self._loop_thread = None
+        self.client = None
+        self._img_sem = None
+        self._domain_lock = None
+        self._domains_checked = False
+        self._closing = False
+        self._loop_closed = False
+
+        self._ready = {}         # idx -> 已缩放 PIL
+        self._raw = {}           # idx -> 原始字节（网络模式，用于窗口缩放重绘）
+        self._pending = set()
+        self._pages = []         # 文件路径列表，或 JmImageDetail 列表
+        self._local_mode = True
+        self._chapters = []      # [(photo_id, name)] 或 [(name, [paths])]
+        self._chapter_idx = 0
+        self._cur = 0
+        self._chapter_token = 0
+        self._photo = None
+        self._view_size = (900, 800)
+        self._resize_job = None
+        self._pending_last = False
+        self._error_msg = ""
+
+        self._build_ui()
+        self._bind_keys()
+        self.protocol("WM_DELETE_WINDOW", self.close)
+        self.after(20, self._drain)
+        self.after(50, self._start)
+        self.focus_set()
+
+    # ---------------------------------------------------------- UI
+    def _build_ui(self):
+        bar = tk.Frame(self, bg=self.BAR_BG)
+        bar.pack(fill="x", side="top")
+        self.chapter_box = ttk.Combobox(bar, state="readonly", width=34)
+        self.chapter_box.pack(side="left", padx=(8, 6), pady=6)
+        self.chapter_box.bind("<<ComboboxSelected>>", self._on_chapter_pick)
+
+        def btn(text, cmd, width=6):
+            return tk.Button(bar, text=text, command=cmd, width=width, relief="flat",
+                             bg="#2b2b2b", fg="#e6e6e6", activebackground="#3a3a3a",
+                             activeforeground="#ffffff", bd=0, highlightthickness=0,
+                             font=("Microsoft YaHei UI", 9))
+
+        btn("上一页", self.prev_page, 6).pack(side="left", padx=2)
+        btn("下一页", self.next_page, 6).pack(side="left", padx=2)
+        self.page_label = tk.Label(bar, text="", bg=self.BAR_BG, fg="#cfcfcf",
+                                   font=("Microsoft YaHei UI", 9))
+        self.page_label.pack(side="left", padx=8)
+        btn("关闭", self.close, 5).pack(side="right", padx=(4, 8))
+        self.status_label = tk.Label(bar, text="", bg=self.BAR_BG, fg="#8a8a8a",
+                                     font=("Microsoft YaHei UI", 9))
+        self.status_label.pack(side="right", padx=6)
+
+        self.canvas = tk.Canvas(self, bg=self.BG, highlightthickness=0, bd=0)
+        self.canvas.pack(fill="both", expand=True)
+        self.canvas.bind("<Configure>", self._on_canvas_configure)
+        self.canvas.bind("<Button-1>", self._on_canvas_click)
+
+    def _bind_keys(self):
+        for seq, fn in (
+            ("<Left>", self.prev_page), ("<Prior>", self.prev_page), ("<Up>", self.prev_page),
+            ("<Right>", self.next_page), ("<Next>", self.next_page), ("<Down>", self.next_page),
+            ("<space>", self.next_page), ("<Home>", self.first_page), ("<End>", self.last_page),
+            ("<Escape>", self.close), ("<r>", self._retry_current), ("<R>", self._retry_current),
+        ):
+            self.bind(seq, lambda e, f=fn: (f(), "break")[1])
+        self.bind("<MouseWheel>", lambda e: (self.next_page() if e.delta < 0 else self.prev_page(), "break")[1])
+
+    def _set_status(self, text):
+        try:
+            self.status_label.configure(text=text)
+        except Exception:
+            pass
+
+    def _show_message(self, text):
+        self.canvas.delete("all")
+        w, h = self._view_size
+        self.canvas.create_text(max(1, w // 2), max(1, h // 2), text=text, fill="#9a9a9a",
+                                font=("Microsoft YaHei UI", 12), justify="center",
+                                width=max(200, w - 80))
+
+    # ---------------------------------------------------------- 启动 / 本地优先
+    def _start(self):
+        if self._closing:
+            return
+        self._start_loop()
+        local = None
+        try:
+            d = self.app._album_dir_of(self.aid) if hasattr(self.app, "_album_dir_of") else ""
+            if d and os.path.isdir(d):
+                local = self._scan_local(d)
+        except Exception:
+            local = None
+        if local:
+            self._local_mode = True
+            self._chapters = local
+            self._chapter_idx = 0
+            self._set_chapters_ui()
+            self._open_chapter_ui(0)
+            return
+        self._local_mode = False
+        self._set_status("正在获取章节…")
+        self._show_message("正在获取章节…")
+        self._start_loop()
+        self._submit(self._load_album())
+
+    def _scan_local(self, d):
+        def imgs_in(p):
+            try:
+                names = [f for f in os.listdir(p) if f.lower().endswith(IMG_EXTS)]
+            except Exception:
+                return []
+            return [os.path.join(p, f) for f in sorted(names, key=_natural_key)]
+
+        direct = imgs_in(d)
+        if direct:
+            return [(os.path.basename(d.rstrip("\\/")) or "本地", direct)]
+        subs = []
+        try:
+            for name in sorted(os.listdir(d), key=_natural_key):
+                p = os.path.join(d, name)
+                if os.path.isdir(p):
+                    fs = imgs_in(p)
+                    if fs:
+                        subs.append((name, fs))
+        except Exception:
+            pass
+        return subs
+
+    def _start_loop(self):
+        if self.loop is not None:
+            return
+        self.loop = asyncio.new_event_loop()
+
+        def run():
+            asyncio.set_event_loop(self.loop)
+            try:
+                self.loop.run_forever()
+            finally:
+                try:
+                    self.loop.close()
+                except Exception:
+                    pass
+
+        self._loop_thread = threading.Thread(target=run, daemon=True, name="jm-reader")
+        self._loop_thread.start()
+
+    def _submit(self, coro):
+        if self.loop is None or self._closing:
+            try:
+                coro.close()
+            except Exception:
+                pass
+            return
+        try:
+            asyncio.run_coroutine_threadsafe(coro, self.loop)
+        except Exception:
+            try:
+                coro.close()
+            except Exception:
+                pass
+
+    # ---------------------------------------------------------- 网络加载
+    async def _load_album(self):
+        try:
+            if not getattr(self.app, "option", None):
+                raise RuntimeError("未登录，无法在线观看")
+            self.client = self.app.option.new_jm_async_client(max_clients=16)
+            await self.client.setup()
+            self._img_sem = asyncio.Semaphore(8)
+            self._domain_lock = asyncio.Lock()
+            detail = None
+            try:
+                detail = (getattr(self.app, "_album_detail_cache", {}) or {}).get(self.aid)
+            except Exception:
+                detail = None
+            if detail is None:
+                detail = await self.client.get_album_detail(self.aid)
+            album_name = getattr(detail, "name", "") or self.title_text
+            eps = list(getattr(detail, "episode_list", None) or [])
+            chapters = []
+            for i, ep in enumerate(eps):
+                try:
+                    pid = str(ep[0])
+                    nm = str(ep[2]) if len(ep) > 2 and ep[2] else f"第{i+1}话"
+                except Exception:
+                    continue
+                if len(eps) > 1:
+                    nm = f"第{i+1}话" if nm == album_name else f"第{i+1}话 · {nm}"
+                chapters.append((pid, nm[:60]))
+            if not chapters:
+                chapters = [(self.aid, "第1话")]
+            self._chapters = chapters
+            self.q.put(("chapters", chapters))
+            await self._load_chapter_async(0, chapters)
+        except Exception as e:
+            self.q.put(("error", f"{type(e).__name__}: {e}"))
+
+    async def _load_chapter_async(self, idx, chapters=None):
+        try:
+            chs = chapters if chapters is not None else self._chapters
+            pid = chs[idx][0]
+            photo = await self.client.get_photo_detail(pid, fetch_album=False)
+            pages = [photo[i] for i in range(len(photo))]
+            self.q.put(("pages", idx, pages))
+        except Exception as e:
+            self.q.put(("chapter_fail", idx, f"{type(e).__name__}: {e}"))
+
+    async def _ensure_domains(self, img_url):
+        if self._domains_checked or self.client is None:
+            return
+        if self._domain_lock is None:
+            self._domain_lock = asyncio.Lock()
+        async with self._domain_lock:
+            if self._domains_checked:
+                return
+            self._domains_checked = True
+            try:
+                from jmcomic import JmModuleConfig
+                from jmcomic.jm_toolkit import JmcomicText
+                info = JmcomicText.parse_jm_media_url(img_url, prefer_original=False)
+                if not info:
+                    return
+                path, candidates = info
+                headers = {**JmModuleConfig.APP_HEADERS_TEMPLATE, **JmModuleConfig.APP_HEADERS_IMAGE}
+
+                async def probe(dom):
+                    try:
+                        r = await self.client._session.get(f"https://{dom}{path}",
+                                                           headers=headers, timeout=2.5)
+                        return dom, (r.status_code == 200 and len(r.content) > 0)
+                    except Exception:
+                        return dom, False
+
+                results = await asyncio.gather(*[probe(d) for d in candidates])
+                fail = self.client._image_domain_fail_count
+                healthy = []
+                for dom, ok in results:
+                    fail[dom] = 0 if ok else 1000
+                    if ok:
+                        healthy.append(dom)
+                if healthy:
+                    try:
+                        hs = set(healthy)
+                        rest = [d for d in JmModuleConfig.DOMAIN_IMAGE_LIST
+                                if JmcomicText.parse_to_jm_domain(d) not in hs]
+                        JmModuleConfig.DOMAIN_IMAGE_LIST = list(healthy) + rest
+                    except Exception:
+                        pass
+            except Exception:
+                pass
+
+    def _rotate_domains(self):
+        try:
+            from jmcomic import JmModuleConfig
+            lst = JmModuleConfig.DOMAIN_IMAGE_LIST
+            if lst and len(lst) > 1:
+                lst.append(lst.pop(0))
+        except Exception:
+            pass
+
+    async def _fetch_net(self, idx, page, token):
+        try:
+            async with self._img_sem:
+                url = page.download_url
+                await self._ensure_domains(url)
+                self._rotate_domains()
+                resp = await self.client.get_jm_image(url)
+                data = resp.content
+            def dec():
+                img = decode_jm_image_memory(data, page)
+                return fit_image_to_box(img, *self._view_size)
+            pil = await asyncio.to_thread(dec)
+            self.q.put(("page", token, idx, pil, data))
+        except Exception as e:
+            self.q.put(("page_fail", token, idx, f"{type(e).__name__}: {e}"))
+
+    async def _fetch_local(self, idx, path, token):
+        try:
+            def load():
+                img = Image.open(path)
+                img.load()
+                if img.mode not in ("RGB", "RGBA"):
+                    img = img.convert("RGB")
+                return fit_image_to_box(img, *self._view_size)
+            pil = await asyncio.to_thread(load)
+            self.q.put(("page", token, idx, pil, None))
+        except Exception as e:
+            self.q.put(("page_fail", token, idx, f"{type(e).__name__}: {e}"))
+
+    async def _refit_net(self, idx, raw, page, token):
+        try:
+            def dec():
+                img = decode_jm_image_memory(raw, page)
+                return fit_image_to_box(img, *self._view_size)
+            pil = await asyncio.to_thread(dec)
+            self.q.put(("page", token, idx, pil, raw))
+        except Exception as e:
+            self.q.put(("page_fail", token, idx, f"{type(e).__name__}: {e}"))
+
+    async def _refit_local(self, idx, path, token):
+        await self._fetch_local(idx, path, token)
+
+    # ---------------------------------------------------------- 主线程队列
+    def _drain(self):
+        if self._closing:
+            return
+        try:
+            while True:
+                msg = self.q.get_nowait()
+                self._handle(msg)
+        except queue.Empty:
+            pass
+        self.after(20, self._drain)
+
+    def _handle(self, msg):
+        kind = msg[0]
+        if kind == "chapters":
+            self._chapters = msg[1]
+            self._set_chapters_ui()
+        elif kind == "pages":
+            self._on_pages(msg[1], msg[2])
+        elif kind == "page":
+            _, token, idx, pil, raw = msg
+            if token != self._chapter_token:
+                return
+            self._pending.discard(idx)
+            self._ready[idx] = pil
+            if raw is not None:
+                self._raw[idx] = raw
+            self._trim_cache()
+            if idx == self._cur:
+                self._error_msg = ""
+                self._render_current()
+            self._request_window(self._cur)
+        elif kind == "page_fail":
+            _, token, idx, err = msg
+            if token != self._chapter_token:
+                return
+            self._pending.discard(idx)
+            if idx == self._cur:
+                self._error_msg = err
+                self._show_message(f"加载失败\n{err}\n\n按 R 重试，或点右侧翻页")
+                self._set_status("加载失败")
+        elif kind == "chapter_fail":
+            self._set_status("章节加载失败")
+            self._show_message(f"章节加载失败\n{msg[2]}\n\n按 R 重试")
+            self._error_msg = str(msg[2])
+        elif kind == "error":
+            self._set_status("加载失败")
+            self._show_message(f"加载失败\n{msg[1]}")
+
+    # ---------------------------------------------------------- 章节 / 页面
+    def _set_chapters_ui(self):
+        names = [c[1] for c in self._chapters]
+        try:
+            self.chapter_box.configure(values=names)
+            if names:
+                self.chapter_box.current(min(self._chapter_idx, len(names) - 1))
+        except Exception:
+            pass
+
+    def _on_chapter_pick(self, _evt=None):
+        try:
+            idx = self.chapter_box.current()
+        except Exception:
+            idx = -1
+        if idx < 0 or idx == self._chapter_idx:
+            return
+        self._switch_chapter(idx)
+
+    def _switch_chapter(self, idx, to_end=False):
+        if not self._chapters:
+            return
+        idx = max(0, min(idx, len(self._chapters) - 1))
+        self._chapter_idx = idx
+        try:
+            self.chapter_box.current(idx)
+        except Exception:
+            pass
+        self._chapter_token += 1
+        self._pending_last = to_end
+        self._set_status("正在加载章节…")
+        if self._local_mode:
+            self._open_chapter_ui(idx)
+        else:
+            self._pages = []
+            self._ready.clear()
+            self._raw.clear()
+            self._pending.clear()
+            self._cur = 0
+            self._update_page_label()
+            self._show_message("正在加载章节…")
+            self._submit(self._load_chapter_async(idx, self._chapters))
+
+    def _open_chapter_ui(self, idx):
+        self._chapter_token += 1
+        self._chapter_idx = idx
+        self._ready.clear()
+        self._raw.clear()
+        self._pending.clear()
+        self._cur = 0
+        self._error_msg = ""
+        self._pages = list(self._chapters[idx][1])
+        self._update_page_label()
+        self._render_current()
+        self._request_window(0)
+        if self._pending_last:
+            self._pending_last = False
+            if self._pages:
+                self._cur = len(self._pages) - 1
+                self._render_current()
+                self._request_window(self._cur)
+
+    def _on_pages(self, idx, pages):
+        if idx != self._chapter_idx:
+            return
+        self._chapter_token += 1
+        self._local_mode = False
+        self._pages = list(pages)
+        self._ready.clear()
+        self._raw.clear()
+        self._pending.clear()
+        self._cur = 0
+        self._error_msg = ""
+        try:
+            self.chapter_box.current(idx)
+        except Exception:
+            pass
+        self._update_page_label()
+        self._render_current()
+        self._request_window(0)
+        if self._pending_last:
+            self._pending_last = False
+            if self._pages:
+                self._cur = len(self._pages) - 1
+                self._render_current()
+                self._request_window(self._cur)
+
+    def _request_page(self, idx):
+        if self._closing or idx < 0 or idx >= len(self._pages):
+            return
+        if idx in self._ready or idx in self._pending:
+            return
+        self._pending.add(idx)
+        token = self._chapter_token
+        if self._local_mode:
+            path = self._pages[idx]
+            self._submit(self._fetch_local(idx, path, token))
+        else:
+            page = self._pages[idx]
+            self._submit(self._fetch_net(idx, page, token))
+
+    def _request_window(self, center):
+        if not self._pages:
+            return
+        n = len(self._pages)
+        for i in range(center, min(n, center + 8)):
+            self._request_page(i)
+        if center - 1 >= 0:
+            self._request_page(center - 1)
+
+    def _trim_cache(self):
+        keep = set(range(max(0, self._cur - 2), self._cur + 11))
+        for k in list(self._ready):
+            if k not in keep:
+                self._ready.pop(k, None)
+        for k in list(self._raw):
+            if k not in keep:
+                self._raw.pop(k, None)
+
+    def _update_page_label(self):
+        try:
+            if not self._pages:
+                self.page_label.configure(text="")
+                return
+            ch = f"[{self._chapter_idx + 1}/{len(self._chapters)}] " if len(self._chapters) > 1 else ""
+            self.page_label.configure(text=f"{ch}{self._cur + 1} / {len(self._pages)}")
+        except Exception:
+            pass
+
+    def _render_current(self):
+        if not self._pages:
+            self._show_message("暂无内容")
+            return
+        n = len(self._pages)
+        self._cur = max(0, min(self._cur, n - 1))
+        self._update_page_label()
+        pil = self._ready.get(self._cur)
+        w, h = self._view_size
+        if pil is None:
+            self._show_message(f"加载中…  {self._cur + 1} / {n}")
+            self._request_page(self._cur)
+            self._request_window(self._cur)
+            return
+        try:
+            self._photo = ImageTk.PhotoImage(pil)
+            self.canvas.delete("all")
+            self.canvas.create_image(max(1, w // 2), max(1, h // 2),
+                                     image=self._photo, anchor="center")
+        except Exception as e:
+            self._show_message(f"显示失败\n{type(e).__name__}: {e}")
+
+    def _on_canvas_configure(self, event):
+        w, h = max(1, event.width), max(1, event.height)
+        if abs(w - self._view_size[0]) < 4 and abs(h - self._view_size[1]) < 4:
+            return
+        self._view_size = (w, h)
+        if self._resize_job is not None:
+            try:
+                self.after_cancel(self._resize_job)
+            except Exception:
+                pass
+        self._resize_job = self.after(160, self._after_resize)
+
+    def _after_resize(self):
+        self._resize_job = None
+        if self._closing or not self._pages:
+            return
+        idx = self._cur
+        token = self._chapter_token
+        self._ready.clear()
+        if self._local_mode:
+            self._submit(self._refit_local(idx, self._pages[idx], token))
+        elif idx in self._raw:
+            raw = self._raw[idx]
+            page = self._pages[idx]
+            self._submit(self._refit_net(idx, raw, page, token))
+        else:
+            self._render_current()
+
+    def _on_canvas_click(self, event):
+        w = self._view_size[0]
+        if event.x < w // 2:
+            self.prev_page()
+        else:
+            self.next_page()
+
+    def first_page(self):
+        if not self._pages:
+            return
+        self._cur = 0
+        self._render_current()
+        self._request_window(0)
+
+    def last_page(self):
+        if not self._pages:
+            return
+        self._cur = len(self._pages) - 1
+        self._render_current()
+        self._request_window(self._cur)
+
+    def next_page(self):
+        if not self._pages:
+            return
+        if self._cur + 1 < len(self._pages):
+            self._cur += 1
+            self._trim_cache()
+            self._render_current()
+            self._request_window(self._cur)
+        elif self._chapter_idx + 1 < len(self._chapters):
+            self._switch_chapter(self._chapter_idx + 1)
+
+    def prev_page(self):
+        if not self._pages:
+            return
+        if self._cur > 0:
+            self._cur -= 1
+            self._render_current()
+            self._request_window(self._cur)
+        elif self._chapter_idx > 0:
+            self._switch_chapter(self._chapter_idx - 1, to_end=True)
+
+    def _retry_current(self):
+        if not self._pages:
+            return
+        idx = self._cur
+        self._pending.discard(idx)
+        self._ready.pop(idx, None)
+        self._error_msg = ""
+        self._render_current()
+
+    def close(self):
+        if self._closing:
+            return
+        self._closing = True
+        loop, client = self.loop, self.client
+        if loop is not None and not self._loop_closed:
+            self._loop_closed = True
+
+            def _shutdown():
+                try:
+                    if client is not None:
+                        asyncio.run_coroutine_threadsafe(client.close(), loop).result(timeout=2)
+                except Exception:
+                    pass
+                try:
+                    loop.call_soon_threadsafe(loop.stop)
+                except Exception:
+                    pass
+
+            threading.Thread(target=_shutdown, daemon=True, name="jm-reader-close").start()
+        try:
+            self.destroy()
+        except Exception:
+            pass
+
+
 class App(tk.Tk):
     def report_callback_exception(self, exc, val, tb):      # noqa: N802 (Tk 回调签名)
         """任何界面回调里的异常都不再静默：写 crash.log，界面继续可用。"""
@@ -1060,6 +1738,8 @@ class App(tk.Tk):
         self.detail_aid = ""
         self._detail_loaded = False
         self.offline_demo = False
+        self._album_detail_cache = {}
+        self._readers = {}
         self._closing = False
 
         self._setup_style()
@@ -1425,10 +2105,11 @@ class App(tk.Tk):
 
         act = ttk.Frame(box)
         act.pack(fill="x")
+        ttk.Button(act, text="观看", command=self._watch_detail).pack(side="left")
         ttk.Button(act, text="下载这一部", style="Accent.TButton",
-                   command=self._download_detail).pack(side="left")
+                   command=self._download_detail).pack(side="left", padx=(4, 0))
         ttk.Button(act, text="打开文件夹",
-                   command=self._open_detail_dir).pack(side="left", padx=(6, 0))
+                   command=self._open_detail_dir).pack(side="left", padx=(4, 0))
         return box
 
     def _on_side_chk(self):
@@ -1503,6 +2184,15 @@ class App(tk.Tk):
                 raise RuntimeError("未登录")
             cli = self.option.new_jm_client()
             detail = cli.get_album_detail(aid)
+            try:
+                cache = getattr(self, "_album_detail_cache", None)
+                if cache is not None:
+                    cache[aid] = detail
+                    if len(cache) > 60:
+                        for k in list(cache)[:20]:
+                            cache.pop(k, None)
+            except Exception:
+                pass
             d = album_detail_dict(detail)
             cover_file = None
             try:
@@ -1584,6 +2274,40 @@ class App(tk.Tk):
         if not aid:
             return
         self._start_download([(aid, self._title_of(aid))])
+
+    def _watch_detail(self):
+        aid = getattr(self, "detail_aid", "")
+        if aid:
+            self.open_reader(aid, self._title_of(aid))
+
+    def open_reader(self, aid, title=""):
+        aid = str(aid or "")
+        if not aid:
+            return
+        try:
+            if not hasattr(self, "_readers"):
+                self._readers = {}
+            w = self._readers.get(aid)
+            if w is not None:
+                try:
+                    if w.winfo_exists():
+                        w.lift()
+                        w.focus_set()
+                        return
+                except Exception:
+                    pass
+            w = ReaderWindow(self, aid, title or self._title_of(aid))
+            self._readers[aid] = w
+
+            def _clear(_e=None, _w=w, _aid=aid):
+                try:
+                    if getattr(_e, "widget", None) is _w:
+                        self._readers.pop(_aid, None)
+                except Exception:
+                    pass
+            w.bind("<Destroy>", _clear, add="+")
+        except Exception as e:
+            self.log(f"打开观看窗口失败：{e}")
 
     def _open_detail_dir(self):
         aid = getattr(self, "detail_aid", "")
@@ -1878,6 +2602,7 @@ class App(tk.Tk):
             return
         self._show_detail(aid) if self.side_var.get() else None
         menu = tk.Menu(self, tearoff=False)
+        menu.add_command(label="观看", command=lambda a=aid: self.open_reader(a, self._title_of(a)))
         menu.add_command(label="查看详情", command=lambda: (self._toggle_sidebar(True), self._show_detail(aid)))
         menu.add_command(label="下载这一部",
                          command=lambda: self._start_download([(aid, self._title_of(aid))]))
@@ -2414,6 +3139,7 @@ class App(tk.Tk):
         sel = list(self.tree.selection()) or [iid]
         first = iid
         menu = tk.Menu(self, tearoff=False)
+        menu.add_command(label="观看", command=lambda a=first: self.open_reader(a, self._title_of(a)))
         menu.add_command(label="下载这一部", command=lambda: self._start_download([(first, self._title_of(first))]))
         menu.add_command(label=f"下载选中的 {len(sel)} 部", command=lambda: self._download_ids(sel))
         menu.add_command(label="勾选 / 取消勾选", command=lambda: self.toggle_check(first))

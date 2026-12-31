@@ -10,8 +10,29 @@ const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => (
   { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const api = () => (window.pywebview && window.pywebview.api) || null;
 
+/* base64 data URL → blob URL：避免把几十 KB 的 base64 反复塞进 innerHTML */
+function toBlobUrl(dataUrl) {
+  try {
+    if (!dataUrl || dataUrl.slice(0, 5) !== 'data:') return dataUrl;
+    const i = dataUrl.indexOf(',');
+    if (i < 0) return dataUrl;
+    const head = dataUrl.slice(0, i);
+    const mime = (head.match(/data:([^;]+)/) || [])[1] || 'image/jpeg';
+    const bin = atob(dataUrl.slice(i + 1));
+    const u8 = new Uint8Array(bin.length);
+    for (let k = 0; k < bin.length; k++) u8[k] = bin.charCodeAt(k);
+    return URL.createObjectURL(new Blob([u8], { type: mime }));
+  } catch (e) {
+    return dataUrl;
+  }
+}
+
 const S = {
   booted: false,
+  _renderKey: '',
+  favRev: 0,
+  coverPending: new Set(),
+  searchLoading: false,
   cfg: {},
   accounts: [],
   user: '',
@@ -106,6 +127,7 @@ function refreshDownloadedFlags() {
   [...S.favorites, ...S.searchItems].forEach((it) => {
     it.downloaded = S.recordIds.has(it.aid) || it._legacyDone;
   });
+  S.favRev = (S.favRev || 0) + 1;
 }
 function findItem(aid) {
   return S.favorites.find((x) => x.aid === aid) || S.searchItems.find((x) => x.aid === aid) || null;
@@ -197,19 +219,21 @@ function renderHead() {
 }
 
 /* ---------------------------------------------------------------- 内容渲染 */
+function updateLoading() {
+  const loading = $('#loading');
+  loading.classList.toggle('hidden', !(S.favLoading || S.searchLoading));
+  if (S.favLoading) $('#loadingText').textContent = S.favProgress || '正在加载收藏…';
+  else if (S.searchLoading) $('#loadingText').textContent = '正在搜索…';
+}
+
 function renderContent() {
   const items = S.viewItems;
   const grid = $('#grid');
   const list = $('#list');
   const empty = $('#empty');
-  const loading = $('#loading');
   grid.classList.toggle('hidden', S.view !== 'grid' || !items.length);
   list.classList.toggle('hidden', S.view !== 'list' || !items.length);
   empty.classList.toggle('hidden', items.length > 0 || S.favLoading);
-  loading.classList.toggle('hidden', !S.favLoading);
-  if (S.favLoading) {
-    $('#loadingText').textContent = S.favProgress || '正在加载收藏…';
-  }
   if (!items.length) {
     let big = '这里还没有内容', sub = '登录并刷新收藏，或换个筛选条件。';
     if (S.searchMode) { big = '没有搜索结果'; sub = '换个关键词试试，支持 +包含 / -排除。'; }
@@ -224,13 +248,51 @@ function renderContent() {
     return;
   }
   if (S.view === 'grid') {
-    grid.innerHTML = items.map(cardHtml).join('');
     list.innerHTML = '';
-    observeCovers();
+    renderGridChunked(items);
   } else {
-    list.innerHTML = listHtml(items);
     grid.innerHTML = '';
+    renderListChunked(items);
   }
+}
+
+/* 分批渲染：先画第一屏，剩余用 rAF 分帧追加，避免一次 innerHTML 几百张卡片卡住主线程 */
+function renderGridChunked(items) {
+  const grid = $('#grid');
+  const STEP = 120;
+  S._gridSeq = (S._gridSeq || 0) + 1;
+  const seq = S._gridSeq;
+  if (coverIO) coverIO.disconnect();
+  grid.innerHTML = items.slice(0, STEP).map(cardHtml).join('');
+  observeCovers(grid.querySelectorAll('.cover-wrap'));
+  let i = STEP;
+  const step = () => {
+    if (seq !== S._gridSeq || S.view !== 'grid') return;
+    if (i >= items.length) return;
+    const end = Math.min(items.length, i + STEP);
+    grid.insertAdjacentHTML('beforeend', items.slice(i, end).map(cardHtml).join(''));
+    observeCovers(grid.querySelectorAll('.cover-wrap:not([data-obs])'));
+    i = end;
+    if (i < items.length) requestAnimationFrame(step);
+  };
+  if (i < items.length) requestAnimationFrame(step);
+}
+function renderListChunked(items) {
+  const list = $('#list');
+  const STEP = 300;
+  S._listSeq = (S._listSeq || 0) + 1;
+  const seq = S._listSeq;
+  list.innerHTML = listHtml(items.slice(0, STEP));
+  if (items.length <= STEP) return;
+  let i = STEP;
+  const step = () => {
+    if (seq !== S._listSeq || S.view !== 'list') return;
+    const end = Math.min(items.length, i + STEP);
+    list.insertAdjacentHTML('beforeend', items.slice(i, end).map(listRowHtml).join(''));
+    i = end;
+    if (i < items.length) requestAnimationFrame(step);
+  };
+  requestAnimationFrame(step);
 }
 
 function cardHtml(it) {
@@ -249,9 +311,12 @@ function cardHtml(it) {
 function listHtml(items) {
   return `<div class="list-head">
       <span></span><span>相册ID</span><span>标题</span><span>作者</span><span>分类</span><span></span><span>状态</span>
-    </div>` + items.map((it) => {
-    const checked = S.checked.has(it.aid);
-    return `<div class="list-row ${checked ? 'checked' : ''}" data-aid="${it.aid}">
+    </div>` + items.map(listRowHtml).join('');
+}
+
+function listRowHtml(it) {
+  const checked = S.checked.has(it.aid);
+  return `<div class="list-row ${checked ? 'checked' : ''}" data-aid="${it.aid}">
       <span class="cb" data-act="check"><svg><use href="#i-check"/></svg></span>
       <span class="id">${esc(it.aid)}</span>
       <span class="t">${esc(it.title || it.aid)}</span>
@@ -260,37 +325,54 @@ function listHtml(items) {
       <button class="star ${it.is_fav ? 'on' : ''}" data-act="fav" title="${it.is_fav ? '取消收藏' : '收藏'}"><svg class="ico"><use href="#i-star"/></svg></button>
       <span class="state ${it.downloaded ? 'done' : ''}">${it.downloaded ? '已下载' : '未下载'}</span>
     </div>`;
-  }).join('');
 }
 
 /* ---------------------------------------------------------------- 封面懒加载 */
 let coverIO = null;
-function observeCovers() {
-  if (coverIO) coverIO.disconnect();
-  coverIO = new IntersectionObserver((entries) => {
-    entries.forEach((en) => {
-      if (!en.isIntersecting) return;
-      const aid = en.target.dataset.cover;
-      if (!aid || S.covers.has(aid)) return;
-      coverIO.unobserve(en.target);
-      S.coverQueue.push(aid);
-    });
-    scheduleCovers();
-  }, { root: $('#content'), rootMargin: '240px 0px' });
-  $$('#grid .cover-wrap').forEach((el) => coverIO.observe(el));
+function observeCovers(nodes) {
+  if (!coverIO) {
+    coverIO = new IntersectionObserver((entries) => {
+      entries.forEach((en) => {
+        if (!en.isIntersecting) return;
+        const el = en.target;
+        const aid = el.dataset.cover;
+        coverIO.unobserve(el);
+        delete el.dataset.obs;
+        if (!aid || S.covers.has(aid) || S.coverPending.has(aid)) return;
+        S.coverPending.add(aid);
+        S.coverQueue.push(aid);
+      });
+      scheduleCovers();
+    }, { root: $('#content'), rootMargin: '300px 0px' });
+  }
+  (nodes || []).forEach((el) => {
+    if (el.dataset.obs) return;
+    el.dataset.obs = '1';
+    coverIO.observe(el);
+  });
 }
 function scheduleCovers() {
   if (S.coverTimer) return;
+  if (!S.coverQueue.length || !api()) return;
   S.coverTimer = setTimeout(async () => {
     S.coverTimer = null;
-    const batch = S.coverQueue.splice(0, 18);
-    if (!batch.length || !api()) return;
+    if (!S.coverQueue.length || !api()) return;
+    const batch = S.coverQueue.splice(0, 24);
     let res = {};
     try { res = await api().covers(batch); } catch (e) { res = {}; }
     Object.keys(res || {}).forEach((aid) => {
-      if (res[aid]) S.covers.set(aid, res[aid]);
+      if (res[aid]) {
+        S.covers.set(aid, toBlobUrl(res[aid]));
+        if (S.covers.size > 900) {
+          const k = S.covers.keys().next().value;
+          const old = S.covers.get(k);
+          if (old && old.slice(0, 5) === 'blob:') URL.revokeObjectURL(old);
+          S.covers.delete(k);
+        }
+      }
     });
     batch.forEach((aid) => {
+      S.coverPending.delete(aid);
       const data = S.covers.get(aid);
       if (!data) return;
       const wrap = $(`#grid .cover-wrap[data-cover="${aid}"]`);
@@ -298,20 +380,51 @@ function scheduleCovers() {
         const img = document.createElement('img');
         img.className = 'cover';
         img.src = data;
+        img.alt = '';
         wrap.appendChild(img);
       }
     });
     if (S.coverQueue.length) scheduleCovers();
-  }, 60);
+  }, 40);
 }
 
 /* ---------------------------------------------------------------- 主渲染 */
-function renderAll() {
+function renderAll(force) {
   S.viewItems = visibleItems();
   renderNav();
   renderHead();
-  renderContent();
   renderSelbar();
+  updateLoading();
+  // 列表「结构」没变时只同步勾选/当前/下载状态，绝不重建几百张卡片
+  const key = [S.favRev, S.view, S.searchMode ? 1 : 0, S.searchKw, S.searchPage, S.nav,
+               S.cat, S.keyword, S.onlyNew ? 1 : 0, S.sort].join('\u0001');
+  if (!force && key === S._renderKey) {
+    syncCardVisuals();
+    return;
+  }
+  S._renderKey = key;
+  renderContent();
+}
+
+function syncCardVisuals() {
+  $$('#grid .card').forEach((c) => {
+    const aid = c.dataset.aid;
+    c.classList.toggle('checked', S.checked.has(aid));
+    c.classList.toggle('current', S.detailAid === aid);
+  });
+  const byId = new Map(S.viewItems.map((x) => [x.aid, x]));
+  $$('#list .list-row').forEach((r) => {
+    const aid = r.dataset.aid;
+    r.classList.toggle('checked', S.checked.has(aid));
+    const it = byId.get(aid);
+    if (it) {
+      const st = r.querySelector('.state');
+      if (st) {
+        st.classList.toggle('done', !!it.downloaded);
+        st.textContent = it.downloaded ? '已下载' : '未下载';
+      }
+    }
+  });
 }
 
 function renderSelbar() {
@@ -383,6 +496,7 @@ async function toggleFav(aid) {
     S.favorites = S.favorites.filter((x) => x.aid !== aid);
   }
   reindex();
+  S.favRev = (S.favRev || 0) + 1;
   refreshDownloadedFlags();
   if (S.detail && S.detail.id === aid) S.detail.is_fav = isFav;
   if (S.detailAid === aid) updateDetailFav();
@@ -474,11 +588,12 @@ async function doSearch(page = 1) {
   if (!api()) return;
   if (!S.user) { toast('请先登录'); return; }
   setStatus(`正在搜索「${kw}」第 ${page} 页…`);
-  $('#loading').classList.remove('hidden');
-  $('#loadingText').textContent = '正在搜索…';
+  S.searchLoading = true;
+  updateLoading();
   let r;
   try { r = await api().search(kw, page); } catch (e) { r = { ok: false, error: String(e) }; }
-  $('#loading').classList.add('hidden');
+  S.searchLoading = false;
+  updateLoading();
   if (!r || !r.ok) { toast((r && r.error) || '搜索失败'); setStatus('搜索失败'); return; }
   S.searchMode = true;
   S.searchKw = kw;
@@ -496,6 +611,7 @@ async function doSearch(page = 1) {
   S.keyword = '';
   S.onlyNew = false;
   $('#onlyNew').checked = false;
+  S.favRev = (S.favRev || 0) + 1;
   S.viewItems = visibleItems();
   renderAll();
   setStatus(`搜索完成：${kw} · 第 ${r.page}/${r.pages} 页 · ${r.items.length} 条，共 ${r.total} 条`);
@@ -509,6 +625,7 @@ function exitSearch() {
   S.searchTotal = 0;
   S.nav = 'all';
   S.checked.clear();
+  S.favRev = (S.favRev || 0) + 1;
   renderAll();
   setStatus('已返回收藏列表');
 }
@@ -861,13 +978,15 @@ function bindUI() {
 
   // 搜索
   const si = $('#searchInput');
+  let searchDebounce = null;
   si.addEventListener('input', () => {
     $('#searchClear').classList.toggle('hidden', !si.value);
-    if (!S.searchMode) {
+    if (S.searchMode) return;
+    clearTimeout(searchDebounce);
+    searchDebounce = setTimeout(() => {
       S.keyword = si.value.trim();
-      S.viewItems = visibleItems();
-      renderNav(); renderHead(); renderContent(); renderSelbar();
-    }
+      renderAll();
+    }, 160);
   });
   si.addEventListener('keydown', (e) => {
     if (e.key === 'Enter') { e.preventDefault(); doSearch(1); }
@@ -909,6 +1028,7 @@ function bindUI() {
     if (!b) return;
     S.view = b.dataset.view;
     S.cfg.view_mode = S.view;
+    S._renderKey = '';
     api().save_settings({ view_mode: S.view }).catch(() => {});
     renderContent();
     renderHead();
@@ -1132,6 +1252,7 @@ window.__pyEvent = function (name, d) {
       S.favProgress = '';
       S.favorites = annotateFavorites(d.items || []);
       reindex();
+      S.favRev = (S.favRev || 0) + 1;
       S.viewItems = visibleItems();
       renderAll();
       const info = d.info || {};
@@ -1197,6 +1318,13 @@ window.__pyEvent = function (name, d) {
   }
 };
 
+window.__pyEvents = function (arr) {
+  if (!Array.isArray(arr)) return;
+  for (let i = 0; i < arr.length; i++) {
+    try { window.__pyEvent(arr[i][0], arr[i][1]); } catch (e) { console.error(e); }
+  }
+};
+
 /* ---------------------------------------------------------------- 启动 */
 async function boot() {
   if (S.booted) return;
@@ -1214,8 +1342,8 @@ async function boot() {
   S.records = b.records || [];
   S.recordIds = new Set(S.records.map((x) => String(x.id)));
   setTheme(S.theme, false);
-  $('#verText').textContent = 'v' + (b.version || '1.4.0');
-  $('#loginVer').textContent = 'v' + (b.version || '1.4.0');
+  $('#verText').textContent = 'v' + (b.version || '1.4.1');
+  $('#loginVer').textContent = 'v' + (b.version || '1.4.1');
   syncAccounts();
   bindUI();
   if (b.last_user) {

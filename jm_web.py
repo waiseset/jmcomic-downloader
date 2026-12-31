@@ -16,7 +16,7 @@ import traceback
 
 import jm_gui as core
 
-APP_VERSION = "1.4.0"
+APP_VERSION = "1.4.1"
 TITLE = "JMComic 收藏下载器"
 
 VERSION = APP_VERSION
@@ -32,6 +32,49 @@ def _file_data_url(path):
             ".webp": "image/webp", ".gif": "image/gif", ".bmp": "image/bmp"}.get(ext, "image/jpeg")
     with open(path, "rb") as f:
         return _data_url(f.read(), mime)
+
+
+def _scaled_data_url(path, max_w=320, quality=72):
+    """把原图缩到展示尺寸再 base64（原图常有 1-2MB，直接传会让界面卡顿）。"""
+    try:
+        from PIL import Image
+        with Image.open(path) as im:
+            im = im.convert("RGB")
+            w, h = im.size
+            if max_w and w > max_w:
+                im = im.resize((max_w, max(1, int(h * max_w / w))), Image.LANCZOS)
+            buf = io.BytesIO()
+            im.save(buf, format="JPEG", quality=quality, optimize=True)
+            return _data_url(buf.getvalue(), "image/jpeg")
+    except Exception:
+        return _file_data_url(path)
+
+
+def _thumb_path(aid):
+    d = os.path.join(core.app_dir(), "covers", "_thumbs")
+    try:
+        os.makedirs(d, exist_ok=True)
+    except Exception:
+        pass
+    return os.path.join(d, str(aid) + ".jpg")
+
+
+def _thumb_data_url(path, aid):
+    """网格缩略图（磁盘缓存，宽度 ≤320），只编码一次。"""
+    tp = _thumb_path(aid)
+    try:
+        if (not os.path.exists(tp)) or os.path.getmtime(tp) < os.path.getmtime(path):
+            from PIL import Image
+            with Image.open(path) as im:
+                im = im.convert("RGB")
+                w, h = im.size
+                if w > 320:
+                    im = im.resize((320, max(1, int(h * 320 / w))), Image.LANCZOS)
+                im.save(tp, format="JPEG", quality=70, optimize=True)
+        with open(tp, "rb") as f:
+            return _data_url(f.read(), "image/jpeg")
+    except Exception:
+        return _scaled_data_url(path, 320, 70)
 
 
 def _hwnd_by_title(title):
@@ -58,6 +101,23 @@ def _hwnd_by_title(title):
 
 
 class Bridge:
+    # pywebview 的 inject_pywebview() 会按 dir(js_api) 递归遍历所有公开属性，
+    # 把非方法对象（window / option / client / fav_items ...）也当成 API 命名空间去展开，
+    # 在打包版里会卡在 getattr(window.native) 上，界面直接「未响应」。
+    # 只暴露可调用的公开方法，递归就此终止。
+    def __dir__(self):
+        names = []
+        for name in object.__dir__(self):
+            if name.startswith("_"):
+                continue
+            try:
+                attr = object.__getattribute__(self, name)
+            except Exception:
+                continue
+            if callable(attr):
+                names.append(name)
+        return names
+
     def __init__(self):
         self.window = None
         self.cfg = core.load_config()
@@ -75,7 +135,13 @@ class Bridge:
         self.stop_event = threading.Event()
         self._detail_cache = {}
         self._cover_mem = {}
+        self._thumb_mem = {}
         self._cover_lock = threading.Lock()
+        # 事件合批队列：worker 线程只入队，后台泵每 ~70ms 一次性推给 JS
+        self._evq = []
+        self._evlock = threading.Lock()
+        self._ev_thread = None
+        self._ev_stop = False
         self._fav_busy = False
         self._dl_queue = None
         self._wloop = None
@@ -87,14 +153,39 @@ class Bridge:
 
     # ------------------------------------------------------------ 工具
     def _emit(self, name, payload):
+        """线程安全 + 合批：worker 线程不直接 evaluate_js（会阻塞 UI 线程导致未响应）。"""
+        if self.window is None:
+            return
         try:
-            if self.window is None:
-                return
-            js = "window.__pyEvent && window.__pyEvent(%s, %s)" % (
-                json.dumps(name), json.dumps(payload, ensure_ascii=False))
-            self.window.evaluate_js(js)
+            with self._evlock:
+                self._evq.append((name, payload))
+                if self._ev_thread is None or not self._ev_thread.is_alive():
+                    self._ev_stop = False
+                    self._ev_thread = threading.Thread(target=self._pump_events, daemon=True)
+                    self._ev_thread.start()
         except Exception:
             pass
+
+    def _pump_events(self):
+        while not self._ev_stop:
+            time.sleep(0.07)
+            with self._evlock:
+                if not self._evq:
+                    continue
+                batch = self._evq
+                self._evq = []
+            items = []
+            for name, payload in batch:
+                # 连续的同类高频事件只保留最后一条（进度类）
+                if items and name == items[-1][0] and name in ("dl_tick", "fav_progress", "log"):
+                    items[-1] = [name, payload]
+                else:
+                    items.append([name, payload])
+            try:
+                js = "window.__pyEvents && window.__pyEvents(%s)" % json.dumps(items, ensure_ascii=False)
+                self.window.evaluate_js(js)
+            except Exception:
+                pass
 
     def _log(self, msg):
         self._emit("log", {"text": str(msg)})
@@ -507,9 +598,9 @@ class Bridge:
                 cli = self.option.new_jm_client()
                 path = core.fetch_cover(cli, aid)
             if path and os.path.exists(path):
-                data = _file_data_url(path)
+                data = _scaled_data_url(path, 720, 82)
                 with self._cover_lock:
-                    if len(self._cover_mem) > 400:
+                    if len(self._cover_mem) > 12:
                         self._cover_mem.clear()
                     self._cover_mem[aid] = data
                 return {"ok": True, "data": data}
@@ -518,14 +609,42 @@ class Bridge:
         return {"ok": False}
 
     def covers(self, aids):
+        """网格批量封面：返回 ≤320px 的缩略图（内存+磁盘缓存），体积约为原图 1/10。"""
         out = {}
         try:
             from concurrent.futures import ThreadPoolExecutor
             aids = [str(a) for a in (aids or []) if a]
+            with self._cover_lock:
+                for a in aids:
+                    if a in self._thumb_mem:
+                        out[a] = self._thumb_mem[a]
+            miss = [a for a in aids if a not in out]
+            if not miss:
+                return out
+
+            def one(aid):
+                try:
+                    path = core.cover_path(aid)
+                    if not os.path.exists(path):
+                        if not self.option:
+                            return None
+                        cli = self.option.new_jm_client()
+                        path = core.fetch_cover(cli, aid)
+                    if path and os.path.exists(path):
+                        return _thumb_data_url(path, aid)
+                except Exception:
+                    pass
+                return None
+
             with ThreadPoolExecutor(max_workers=6) as ex:
-                for aid, res in zip(aids, ex.map(self.cover, aids)):
-                    if res.get("ok"):
-                        out[aid] = res["data"]
+                for aid, data in zip(miss, ex.map(one, miss)):
+                    if not data:
+                        continue
+                    out[aid] = data
+                    with self._cover_lock:
+                        if len(self._thumb_mem) > 600:
+                            self._thumb_mem.clear()
+                        self._thumb_mem[aid] = data
         except Exception:
             pass
         return out
@@ -1010,8 +1129,16 @@ class Bridge:
                         os.remove(os.path.join(d, f))
                     except Exception:
                         pass
+                td = os.path.join(d, "_thumbs")
+                if os.path.isdir(td):
+                    for f in os.listdir(td):
+                        try:
+                            os.remove(os.path.join(td, f))
+                        except Exception:
+                            pass
             with self._cover_lock:
                 self._cover_mem.clear()
+                self._thumb_mem.clear()
             return {"ok": True}
         except Exception as e:
             return {"ok": False, "error": str(e)}

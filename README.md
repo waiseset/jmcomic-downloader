@@ -4,7 +4,7 @@
 
 无命令行、无浏览器插件，双击 exe 就能用；账号密码只保存在本机 `config.json`（密码做混淆后落盘），不上传任何服务器。
 
-> **v1.4.0**：界面改用 HTML/CSS/JS + WebView2（圆角卡片、居中搜索框、左侧资料库、封面宫格/列表、右侧详情抽屉、居中弹窗），提供 柔光 / 石墨 / 苔绿 三套主题；后端（登录、收藏、下载引擎、记录、观看）沿用原 Python 代码。需要系统带 WebView2 Runtime（Win11 自带，Win10 一般随 Edge 已装）。
+> **v1.4.1**：性能优化版。修复 v1.4.0 的卡顿与「未响应」：事件改为合批推送（工作线程不再直接调 `evaluate_js`，下载/收藏进度 70ms 合并一次）、封面改为 ≤320px 缩略图并做内存+磁盘缓存（体积约降 10 倍）、宫格/列表分批渲染（每帧 120/300 条）、勾选与收藏状态只做增量 DOM 更新、搜索输入防抖。界面为 HTML/CSS/JS + WebView2（柔光 / 石墨 / 苔绿 三套主题），后端沿用 Python。需要系统带 WebView2 Runtime（Win11 自带，Win10 一般随 Edge 已装）。
 
 ![收藏列表](docs/screenshots/list.png)
 
@@ -12,7 +12,7 @@
 
 ## 下载
 
-- 最新版：[Releases](https://github.com/waiseset/jmcomic-downloader/releases/latest) 里的 `JMComicDownloader_v1.4.0.zip`（exe + 使用说明 + 截图）
+- 最新版：[Releases](https://github.com/waiseset/jmcomic-downloader/releases/latest) 里的 `JMComicDownloader_v1.4.1.zip`（exe + 使用说明 + 截图）
 - 只要程序本体：同页面的 `JMComicDownloader.exe`，单文件免安装
 - Windows 10/11，无需 Python 环境
 

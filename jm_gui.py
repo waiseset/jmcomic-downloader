@@ -51,7 +51,7 @@ from jmcomic import JmOption
 from jmcomic.jm_task_context import DownloadControl
 
 APP_NAME = "JMComic 收藏下载器"
-APP_VERSION = "1.3.7"
+APP_VERSION = "1.3.8"
 
 # 封面缩略图（列表封面视图 / 详情侧栏）尺寸
 THUMB_SIZE = (132, 176)      # 3:4 封面缩略图
@@ -91,6 +91,25 @@ def sort_favorites(items, mode=SORT_TIME_DESC):
         return sorted(items, key=lambda it: ((it.get("author") or "").lower(),
                                              (it.get("title") or "").lower()))
     return items                      # 收藏时间↓ = 接口顺序
+
+
+def search_meta_to_album(aid, meta):
+    """把 jmcomic 搜索结果 (album_id, meta) 转成界面条目（带收藏状态）。"""
+    meta = meta or {}
+    cat = meta.get("category")
+    if isinstance(cat, dict):
+        cat = cat.get("title") or ""
+    tags = meta.get("tags")
+    if isinstance(tags, (list, tuple)):
+        tags = "、".join(str(t) for t in tags)
+    return {
+        "album_id": str(aid),
+        "title": meta.get("name") or "",
+        "author": meta.get("author") or "",
+        "category": cat or "",
+        "tags": tags or "",
+        "is_fav": bool(meta.get("is_favorite")),
+    }
 
 
 def app_dir():
@@ -1724,6 +1743,15 @@ class App(tk.Tk):
         self.password = ""
         self.fav_raw = []
         self.fav_items = []
+        self.search_items = []
+        self.search_mode = False
+        self.search_keyword = ""
+        self.search_page_no = 1
+        self.search_pages = 1
+        self.search_total = 0
+        self._search_busy = False
+        self._fav_busy = False
+        self._detail_data = {}
         self.checked = set()
         self.view_items = []
         self.records = load_records()
@@ -1935,12 +1963,16 @@ class App(tk.Tk):
         bar.pack(fill="x", pady=(9, 6))
         ttk.Label(bar, text="搜索").pack(side="left")
         self.search_var = tk.StringVar()
-        self.search_entry = ttk.Entry(bar, textvariable=self.search_var, width=26)
-        self.search_entry.pack(side="left", padx=(4, 10))
+        self.search_entry = ttk.Entry(bar, textvariable=self.search_var, width=20)
+        self.search_entry.pack(side="left", padx=(4, 6))
         self.search_var.trace_add("write", lambda *_: self.refresh_view())
+        self.search_entry.bind("<Return>", lambda e: self.do_search())
+        self.search_btn = ttk.Button(bar, text="搜全网", width=7, command=self.do_search)
+        self.search_btn.pack(side="left")
+        self.back_btn = ttk.Button(bar, text="返回收藏", width=9, command=self.exit_search)
 
         self.cat_var = tk.StringVar(value=CATEGORY_ALL)
-        self.cat_combo = ttk.Combobox(bar, textvariable=self.cat_var, width=10, state="readonly",
+        self.cat_combo = ttk.Combobox(bar, textvariable=self.cat_var, width=9, state="readonly",
                                       values=[CATEGORY_ALL])
         self.cat_combo.pack(side="left")
         self.cat_combo.bind("<<ComboboxSelected>>", lambda e: self.refresh_view())
@@ -1985,16 +2017,17 @@ class App(tk.Tk):
         table_wrap = ttk.Frame(mid)
         table_wrap.pack(side="left", fill="both", expand=True)
         self.table_wrap = table_wrap
-        cols = ("n", "id", "title", "author", "cat", "state")
+        cols = ("n", "id", "title", "author", "cat", "fav", "state")
         self.list_frame = ttk.Frame(table_wrap)
         self.list_frame.pack(fill="both", expand=True)
         self.tree = ttk.Treeview(self.list_frame, columns=cols, show="headings", selectmode="extended")
-        heads = {"n": ("选 / 序号", 88), "id": ("相册ID", 96), "title": ("标题", 560),
-                 "author": ("作者", 140), "cat": ("分类", 72), "state": ("状态", 76)}
+        heads = {"n": ("选 / 序号", 88), "id": ("相册ID", 96), "title": ("标题", 430),
+                 "author": ("作者", 130), "cat": ("分类", 72), "fav": ("收藏", 86),
+                 "state": ("状态", 76)}
         for c in cols:
             text, width = heads[c]
             self.tree.heading(c, text=text)
-            anchor = "center" if c in ("n", "id", "cat", "state") else "w"
+            anchor = "center" if c in ("n", "id", "cat", "fav", "state") else "w"
             self.tree.column(c, width=width, anchor=anchor, stretch=(c == "title"))
         vsb = ttk.Scrollbar(self.list_frame, orient="vertical", command=self.tree.yview)
         hsb = ttk.Scrollbar(self.list_frame, orient="horizontal", command=self.tree.xview)
@@ -2043,6 +2076,10 @@ class App(tk.Tk):
         self.dl_btn = ttk.Button(line, text="下载所选", width=12, style="Accent.TButton",
                                  command=self.download_checked)
         self.dl_btn.pack(side="right")
+        self.search_prev_btn = ttk.Button(line, text="上一页", width=7,
+                                          command=lambda: self.do_search(self.search_page_no - 1))
+        self.search_next_btn = ttk.Button(line, text="下一页", width=7,
+                                          command=lambda: self.do_search(self.search_page_no + 1))
 
         # —— 可折叠日志
         self.log_wrap = ttk.Frame(f)
@@ -2108,7 +2145,12 @@ class App(tk.Tk):
         ttk.Button(act, text="观看", command=self._watch_detail).pack(side="left")
         ttk.Button(act, text="下载这一部", style="Accent.TButton",
                    command=self._download_detail).pack(side="left", padx=(4, 0))
-        ttk.Button(act, text="打开文件夹",
+        act2 = ttk.Frame(box)
+        act2.pack(fill="x", pady=(4, 0))
+        self.detail_fav_btn = ttk.Button(act2, text="收藏", width=10,
+                                         command=self._toggle_fav_detail)
+        self.detail_fav_btn.pack(side="left")
+        ttk.Button(act2, text="打开文件夹",
                    command=self._open_detail_dir).pack(side="left", padx=(4, 0))
         return box
 
@@ -2148,10 +2190,24 @@ class App(tk.Tk):
         return getattr(self, "detail_aid", "")
 
     def _item_of(self, aid):
-        for it in self.fav_items:
+        for it in getattr(self, "fav_items", []):
+            if it["album_id"] == aid:
+                return it
+        for it in getattr(self, "search_items", []):
             if it["album_id"] == aid:
                 return it
         return None
+
+    def _is_fav(self, aid):
+        it = self._item_of(aid)
+        if it is None:
+            return False
+        if "is_fav" in it:
+            return bool(it.get("is_fav"))
+        return True          # 收藏列表里的条目默认都已收藏
+
+    def _current_items(self):
+        return self.search_items if getattr(self, "search_mode", False) else self.fav_items
 
     def _show_detail(self, aid):
         aid = str(aid or "")
@@ -2205,6 +2261,7 @@ class App(tk.Tk):
 
     def _apply_detail(self, aid, d, cover_file=None, keep_cover=False):
         d = d or {}
+        self._detail_data = d
         if aid:
             it = self._item_of(aid) or {}
             title = d.get("name") or it.get("title") or aid
@@ -2246,6 +2303,12 @@ class App(tk.Tk):
             done = self._is_done(aid)
             t.insert("end", "状态　", "k")
             t.insert("end", "已下载\n" if done else "未下载\n", "ok" if done else "warn")
+            fav = self._is_fav(aid)
+            t.insert("end", "收藏　", "k")
+            t.insert("end", "已收藏\n" if fav else "未收藏\n", "ok" if fav else "warn")
+            btn = getattr(self, "detail_fav_btn", None)
+            if btn is not None:
+                btn.configure(text="取消收藏" if fav else "收藏")
         if d.get("tags"):
             t.insert("end", "\n标签\n", "h")
             t.insert("end", d["tags"] + "\n")
@@ -2444,7 +2507,10 @@ class App(tk.Tk):
         title = it.get("title", "")
         if len(title) > 34:
             title = title[:33] + "…"
-        cell["name"].configure(text=("☑ " if checked else "") + title,
+        prefix = "☑ " if checked else ""
+        if getattr(self, "search_mode", False):
+            prefix = ("★ " if self._is_fav(aid) else "☆ ") + prefix
+        cell["name"].configure(text=prefix + title,
                                fg="#8c8c8c" if done else "#333333")
         if checked:
             border = "#7fb98f"                       # 已勾选：绿框
@@ -2606,6 +2672,8 @@ class App(tk.Tk):
         menu.add_command(label="查看详情", command=lambda: (self._toggle_sidebar(True), self._show_detail(aid)))
         menu.add_command(label="下载这一部",
                          command=lambda: self._start_download([(aid, self._title_of(aid))]))
+        fav_label = "取消收藏" if self._is_fav(aid) else "收藏"
+        menu.add_command(label=fav_label, command=lambda a=aid: self.toggle_favorite([a]))
         menu.add_command(label="勾选 / 取消勾选", command=lambda: self.toggle_check(aid))
         menu.add_command(label="下载所有勾选项", command=self.download_checked)
         menu.add_separator()
@@ -3024,11 +3092,18 @@ class App(tk.Tk):
                 continue
             seen.add(aid)
             uniq.append(it)
+        for it in uniq:
+            it.setdefault("is_fav", True)
         self.fav_raw = uniq
         self._apply_sort()
         self.done_cache = {}
-        cats = sorted({i["category"] for i in items if i["category"]})
-        self.cat_combo.configure(values=[CATEGORY_ALL] + cats)
+        cats = sorted({i.get("category") for i in items if i.get("category")})
+        if not getattr(self, "search_mode", False):
+            self.cat_combo.configure(values=[CATEGORY_ALL] + cats)
+        else:
+            fav_ids = {it["album_id"] for it in self.fav_raw}
+            for sit in self.search_items:
+                sit["is_fav"] = sit["album_id"] in fav_ids
         self.refresh_view()
         if not from_cache:
             got, total = len(self.fav_raw), (info or {}).get("total") or len(self.fav_raw)
@@ -3053,6 +3128,204 @@ class App(tk.Tk):
         self.refresh_view()
         self.log(f"排序方式：{self.sort_var.get()}")
 
+    # ---------------------------------------------------------- 全网搜索
+    def _set_search_ui(self):
+        on = bool(getattr(self, "search_mode", False))
+        back = getattr(self, "back_btn", None)
+        if back is not None:
+            if on and not back.winfo_ismapped():
+                back.pack(side="left", padx=(4, 0))
+            elif not on and back.winfo_ismapped():
+                back.pack_forget()
+        for b in (getattr(self, "search_next_btn", None), getattr(self, "search_prev_btn", None)):
+            if b is None:
+                continue
+            if on and not b.winfo_ismapped():
+                b.pack(side="right", padx=(6, 0))
+            elif not on and b.winfo_ismapped():
+                b.pack_forget()
+        if on:
+            try:
+                self.search_prev_btn.configure(state="normal" if self.search_page_no > 1 else "disabled")
+                self.search_next_btn.configure(
+                    state="normal" if self.search_page_no < max(1, self.search_pages) else "disabled")
+            except Exception:
+                pass
+
+    def do_search(self, page=1):
+        if not self.option:
+            messagebox.showinfo("提示", "请先登录")
+            return
+        kw = self.search_var.get().strip()
+        if not kw:
+            kw = getattr(self, "search_keyword", "") if getattr(self, "search_mode", False) else ""
+        if not kw:
+            messagebox.showinfo("提示", "请输入要搜索的关键词（支持 +包含 / -排除，如：+全彩 人妻）")
+            return
+        try:
+            page = max(1, int(page))
+        except Exception:
+            page = 1
+        if getattr(self, "_search_busy", False):
+            return
+        self._search_busy = True
+        self.search_keyword = kw
+        self.status_label.configure(text=f"正在搜索「{kw}」第 {page} 页…")
+        self.count_label.configure(text="搜索中…")
+        threading.Thread(target=self._search_worker, args=(kw, page), daemon=True).start()
+
+    def _search_worker(self, kw, page):
+        try:
+            cli = self.option.new_jm_client()
+            pg = cli.search_site(kw, page=page)
+            items = [search_meta_to_album(aid, meta) for aid, meta in pg.content]
+            self.queue.put(("search_ok", (kw, page, items, pg.total, pg.page_count)))
+        except Exception as e:
+            self.queue.put(("search_fail", f"{type(e).__name__}: {e}"))
+
+    def _on_search_result(self, kw, page, items, total, pages):
+        self._search_busy = False
+        fav_ids = {it["album_id"] for it in self.fav_items}
+        for it in items:
+            it["is_fav"] = it["album_id"] in fav_ids or bool(it.get("is_fav"))
+        self.search_items = items
+        self.search_mode = True
+        self.search_keyword = kw
+        self.search_page_no = page
+        self.search_total = total
+        self.search_pages = max(1, int(pages or 1))
+        self.checked.clear()
+        by_cat = {}
+        for it in items:
+            c = it.get("category") or ""
+            if c:
+                by_cat[c] = by_cat.get(c, 0) + 1
+        cats = sorted(by_cat, key=lambda c: (-by_cat[c], c))
+        self.cat_var.set(CATEGORY_ALL)
+        self.cat_combo.configure(values=[CATEGORY_ALL] + cats)
+        self._set_search_ui()
+        self.refresh_view()
+        self.status_label.configure(text=f"搜索完成：{kw}")
+        self.log(f"全网搜索「{kw}」：第 {page}/{self.search_pages} 页，{len(items)} 条，共 {total} 条")
+
+    def exit_search(self):
+        self.search_mode = False
+        self.search_items = []
+        self.search_keyword = ""
+        self.checked.clear()
+        self.cat_var.set(CATEGORY_ALL)
+        self._update_cat_values()
+        self.search_var.set("")
+        self._set_search_ui()
+        self.refresh_view()
+        self.status_label.configure(text="已返回收藏列表")
+
+    # ---------------------------------------------------------- 收藏 / 取消收藏
+    def toggle_favorite(self, aids):
+        ids = [str(a) for a in (aids or []) if a]
+        if not ids:
+            return
+        if not self.option:
+            messagebox.showinfo("提示", "请先登录")
+            return
+        if getattr(self, "_fav_busy", False):
+            messagebox.showinfo("提示", "收藏操作进行中，请稍候")
+            return
+        self._fav_busy = True
+        self.status_label.configure(text=f"正在切换 {len(ids)} 部的收藏状态…")
+        threading.Thread(target=self._fav_toggle_worker, args=(ids,), daemon=True).start()
+
+    def _fav_toggle_worker(self, ids):
+        res = []
+        try:
+            cli = self.option.new_jm_client()
+        except Exception as e:
+            cli = None
+            err0 = f"{type(e).__name__}: {e}"
+        for aid in ids:
+            if cli is None:
+                res.append((aid, None, err0))
+                continue
+            try:
+                resp = cli.toggle_favorite_album(aid)
+                data = getattr(resp, "model_data", None)
+                typ = getattr(data, "type", None)
+                if typ is None and isinstance(data, dict):
+                    typ = data.get("type")
+                if typ not in ("add", "remove"):
+                    raise RuntimeError(f"未知返回：{data!r}")
+                res.append((aid, typ == "add", ""))
+            except Exception as e:
+                res.append((aid, None, f"{type(e).__name__}: {e}"))
+        self.queue.put(("fav_toggle", res))
+
+    def _on_favorite_result(self, res):
+        self._fav_busy = False
+        ok = 0
+        changed = []
+        fails = []
+        fav_changed = False
+        for aid, new_fav, err in res:
+            if err:
+                fails.append(f"{aid}: {err}")
+                continue
+            ok += 1
+            changed.append(aid)
+            for it in list(self.fav_items) + list(self.search_items):
+                if it.get("album_id") == aid:
+                    it["is_fav"] = bool(new_fav)
+            if new_fav:
+                if not any(it.get("album_id") == aid for it in self.fav_raw):
+                    src = self._item_of(aid) or {"album_id": aid, "title": aid}
+                    self.fav_raw.append(dict(src, is_fav=True))
+                    fav_changed = True
+            else:
+                before = len(self.fav_raw)
+                self.fav_raw = [it for it in self.fav_raw if it.get("album_id") != aid]
+                if len(self.fav_raw) != before:
+                    fav_changed = True
+        if fav_changed:
+            try:
+                save_fav_cache(self.user, self.fav_raw, len(self.fav_raw))
+            except Exception:
+                pass
+            self._apply_sort()
+            if not self.search_mode:
+                self._update_cat_values()
+        if changed:
+            self.refresh_view()
+            self._repaint_cells(changed)
+            self._update_detail_fav()
+        if fails:
+            for m in fails:
+                self.log("收藏操作失败：" + m)
+            self.status_label.configure(text=f"收藏操作完成：成功 {ok} 部，失败 {len(fails)} 部")
+        else:
+            self.status_label.configure(text=f"收藏操作完成：{ok} 部")
+
+    def _update_cat_values(self):
+        items = self._current_items()
+        cats = sorted({i.get("category") for i in items if i.get("category")})
+        cur = self.cat_var.get()
+        self.cat_combo.configure(values=[CATEGORY_ALL] + cats)
+        if cur != CATEGORY_ALL and cur not in cats:
+            self.cat_var.set(CATEGORY_ALL)
+
+    def _toggle_fav_detail(self):
+        aid = getattr(self, "detail_aid", "")
+        if aid:
+            self.toggle_favorite([aid])
+
+    def _update_detail_fav(self):
+        aid = getattr(self, "detail_aid", "")
+        if not aid:
+            return
+        btn = getattr(self, "detail_fav_btn", None)
+        if btn is not None:
+            btn.configure(text="取消收藏" if self._is_fav(aid) else "收藏")
+        if getattr(self, "_detail_loaded", False):
+            self._apply_detail(aid, getattr(self, "_detail_data", {}) or {}, None, keep_cover=True)
+
     # ---------------------------------------------------------- 列表渲染
     def _is_done(self, aid):
         """是否已下载：优先看下载记录，其次兼容 v1.1 及更早的「输出目录/相册ID」老目录。"""
@@ -3076,14 +3349,17 @@ class App(tk.Tk):
         kw = self.search_var.get().strip().lower()
         cat = self.cat_var.get()
         only_new = bool(self.only_new.get())
+        search_mode = bool(getattr(self, "search_mode", False))
+        items = self._current_items()
         view = []
-        for idx, it in enumerate(self.fav_items, 1):
-            if cat and cat != CATEGORY_ALL and it["category"] != cat:
+        for idx, it in enumerate(items, 1):
+            if cat and cat != CATEGORY_ALL and it.get("category") != cat:
                 continue
-            if only_new and self._is_done(it["album_id"]):
+            aid = it["album_id"]
+            if only_new and self._is_done(aid):
                 continue
-            if kw:
-                blob = f"{idx}\t{it['album_id']}\t{it['title']}\t{it['author']}".lower()
+            if kw and not search_mode:
+                blob = f"{idx}\t{aid}\t{it.get('title', '')}\t{it.get('author', '')}".lower()
                 if kw not in blob:
                     continue
             view.append((idx, it))
@@ -3091,17 +3367,20 @@ class App(tk.Tk):
 
         self.tree.delete(*self.tree.get_children())
         for pos, (idx, it) in enumerate(view):
-            mark = "☑" if it["album_id"] in self.checked else "☐"
-            title = it["title"] if len(it["title"]) <= 90 else it["title"][:90] + "…"
+            aid = it["album_id"]
+            mark = "☑" if aid in self.checked else "☐"
+            title = it.get("title", "") or ""
+            title = title if len(title) <= 90 else title[:90] + "…"
             tags = []
             if pos % 2:
                 tags.append("odd")
-            done = self._is_done(it["album_id"])
+            done = self._is_done(aid)
             if done:
                 tags.append("done")
-            self.tree.insert("", "end", iid=it["album_id"],
-                             values=(f"{mark} {idx}", it["album_id"], title, it["author"],
-                                     it["category"], "已下载" if done else ""),
+            fav = "★ 已收藏" if self._is_fav(aid) else "☆ 未收藏"
+            self.tree.insert("", "end", iid=aid,
+                             values=(f"{mark} {idx}", aid, title, it.get("author", ""),
+                                     it.get("category", ""), fav, "已下载" if done else ""),
                              tags=tuple(tags))
         if self.grid_var.get():
             self.grid_canvas.update_idletasks()
@@ -3109,16 +3388,29 @@ class App(tk.Tk):
         self._update_counts()
 
     def _update_counts(self):
-        done = sum(1 for it in self.fav_items if self._is_done(it["album_id"]))
-        self.count_label.configure(
-            text=f"显示 {len(self.view_items)} / 共 {len(self.fav_items)} 部 · "
-                 f"已下载 {done} · 已勾选 {len(self.checked)} 部")
+        items = self._current_items()
+        done = sum(1 for it in items if self._is_done(it["album_id"]))
+        if getattr(self, "search_mode", False):
+            pages = max(1, int(getattr(self, "search_pages", 1) or 1))
+            text = (f"搜索「{self.search_keyword}」第 {self.search_page_no}/{pages} 页 · "
+                    f"共 {self.search_total} 条 · 显示 {len(self.view_items)} · "
+                    f"已勾选 {len(self.checked)} 部")
+        else:
+            text = (f"显示 {len(self.view_items)} / 共 {len(items)} 部 · "
+                    f"已下载 {done} · 已勾选 {len(self.checked)} 部")
+        self.count_label.configure(text=text)
         self.dl_btn.configure(text=f"下载所选({len(self.checked)})" if self.checked else "下载所选")
 
     def _on_tree_click(self, event):
         if self.tree.identify("region", event.x, event.y) != "cell":
             return
-        if self.tree.identify_column(event.x) != "#1":
+        col = self.tree.identify_column(event.x)
+        if col == "#6":                       # 「收藏」列：点一下切换收藏
+            iid = self.tree.identify_row(event.y)
+            if iid:
+                self.toggle_favorite([iid])
+            return "break"
+        if col != "#1":
             return
         iid = self.tree.identify_row(event.y)
         if not iid:
@@ -3142,6 +3434,11 @@ class App(tk.Tk):
         menu.add_command(label="观看", command=lambda a=first: self.open_reader(a, self._title_of(a)))
         menu.add_command(label="下载这一部", command=lambda: self._start_download([(first, self._title_of(first))]))
         menu.add_command(label=f"下载选中的 {len(sel)} 部", command=lambda: self._download_ids(sel))
+        fav_label = "取消收藏" if self._is_fav(first) else "收藏"
+        menu.add_command(label=fav_label, command=lambda a=first: self.toggle_favorite([a]))
+        if len(sel) > 1:
+            menu.add_command(label=f"切换选中的 {len(sel)} 部收藏状态",
+                             command=lambda ids=sel: self.toggle_favorite(ids))
         menu.add_command(label="勾选 / 取消勾选", command=lambda: self.toggle_check(first))
         if len(sel) > 1:
             menu.add_command(label=f"勾选这 {len(sel)} 部",
@@ -3155,7 +3452,7 @@ class App(tk.Tk):
         menu.tk_popup(event.x_root, event.y_root)
 
     def _download_ids(self, ids):
-        order = {it["album_id"]: i for i, it in enumerate(self.fav_items)}
+        order = {it["album_id"]: i for i, it in enumerate(self._current_items())}
         sel = sorted(ids, key=lambda a: order.get(a, 10 ** 9))
         self._start_download(self._targets_from_selection(sel))
 
@@ -3166,7 +3463,7 @@ class App(tk.Tk):
 
     def _mark_done(self, ids):
         """把选中项直接写进下载记录（用于补录旧下载 / 手工标记）。"""
-        by_id = {it["album_id"]: it for it in self.fav_items}
+        by_id = {it["album_id"]: it for it in self._current_items()}
         n = 0
         for aid in ids:
             it = by_id.get(aid) or {}
@@ -3191,10 +3488,8 @@ class App(tk.Tk):
         self.log(f"已取消 {len(ids)} 部的已下载标记")
 
     def _title_of(self, aid):
-        for it in self.fav_items:
-            if it["album_id"] == aid:
-                return it["title"]
-        return ""
+        it = self._item_of(aid)
+        return it.get("title", "") if it else ""
 
     def _copy(self, text):
         try:
@@ -3239,7 +3534,7 @@ class App(tk.Tk):
         if not self.checked:
             messagebox.showinfo("提示", "还没有勾选任何漫画，点最左侧的 ☐ 勾选。")
             return
-        order = {it["album_id"]: i for i, it in enumerate(self.fav_items)}
+        order = {it["album_id"]: i for i, it in enumerate(self._current_items())}
         ids = sorted(self.checked, key=lambda a: order.get(a, 10 ** 9))
         self._start_download(self._targets_from_selection(ids))
 
@@ -3433,7 +3728,7 @@ class App(tk.Tk):
                     self.done_cache.pop(aid, None)
                     if state in ("ok", "skip") and self.tree.exists(aid):
                         vals = list(self.tree.item(aid, "values"))
-                        vals[5] = "已下载"
+                        vals[6] = "已下载"
                         self.tree.item(aid, values=vals, tags=tuple(self.tree.item(aid, "tags")) + ("done",))
                     if state == "ok" and self.only_new.get() and self.tree.exists(aid):
                         self.refresh_view()
@@ -3458,6 +3753,15 @@ class App(tk.Tk):
                     for cell in getattr(self, "_cells", []):
                         if cell.get("aid") == payload:
                             cell["img"].configure(image="", text="×")
+                elif kind == "search_ok":
+                    self._on_search_result(*payload)
+                elif kind == "search_fail":
+                    self._search_busy = False
+                    self.status_label.configure(text="搜索失败")
+                    self.log("全网搜索失败：" + payload)
+                    messagebox.showerror("搜索失败", payload[:400])
+                elif kind == "fav_toggle":
+                    self._on_favorite_result(payload)
                 elif kind == "dl_tick":
                     images, elapsed = payload
                     cur, total = self._prog_value, self._prog_max

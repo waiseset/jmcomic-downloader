@@ -6,15 +6,18 @@
 
 ![收藏列表](docs/screenshots/list.png)
 
+![全网搜索 + 收藏状态](docs/screenshots/search.png)
+
 ## 下载
 
-- 最新版：[Releases](https://github.com/waiseset/jmcomic-downloader/releases/latest) 里的 `JMComicDownloader_v1.3.7.zip`（exe + 使用说明 + 截图）
+- 最新版：[Releases](https://github.com/waiseset/jmcomic-downloader/releases/latest) 里的 `JMComicDownloader_v1.3.8.zip`（exe + 使用说明 + 截图）
 - 只要程序本体：同页面的 `JMComicDownloader.exe`，单文件免安装
 - Windows 10/11，无需 Python 环境
 
 ## 功能
 
 - **收藏全量拉取**：多轮扫描补漏，专治 JM 镜像分页抖动（同一部出现两页、整页重复、接口 `total` 滞后），并在日志里报告 `total / got / passes / failed_pages`
+- **全网搜索 + 收藏管理**：输入关键词回车 / 点「搜全网」搜索全站（含未收藏）；结果里 ★/☆ 显示收藏状态，点「收藏」列或右键即可收藏 / 取消收藏（支持多选批量切换）；「返回收藏」回到自己的列表
 - **两种视图**：列表（搜索 / 分类 / 状态列）与封面宫格（封面 + 名称，可调列数），同一份勾选状态互通
 - **独立下载记录**：`records.json` 自动记录每部（话数、图片数、时间、目录），支持导出 / 导入 JSON 与 CSV、手动按序号或相册 ID 添加、`只看未下载` 过滤
 - **详情侧栏**（默认关闭）：封面、作者、页数 / 话数、热度、上传日期、标签、简介、已下载状态，一键下载当前这部

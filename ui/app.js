@@ -68,6 +68,17 @@ const S = {
   theme: 'light',
   watch: null,
   favBusy: false,
+  userInfo: {},
+  checkinDone: false,
+  maximized: false,
+  prevNav: 'all',
+  discover: { items: [], page: 1, pages: 1, total: 0, time: 'w', cat: '0', order: 'mv', loading: false },
+  watchList: { items: [], page: 1, pages: 1, total: 0, loading: false },
+  rank: { items: [], page: 1, pages: 1, total: 0, kind: 'week', loading: false },
+  msgs: { items: [], page: 1, pages: 1, total: 0, loading: false },
+  searchTime: 'a',
+  searchCat: '0',
+  searchOrder: 'mr',
 };
 
 /* ---------------------------------------------------------------- 基础工具 */
@@ -124,13 +135,29 @@ function annotateFavorites(items) {
   return out;
 }
 function refreshDownloadedFlags() {
-  [...S.favorites, ...S.searchItems].forEach((it) => {
+  [...S.favorites, ...S.searchItems, ...(S.discover.items || []), ...(S.watchList.items || []),
+   ...(S.rank.items || [])].forEach((it) => {
     it.downloaded = S.recordIds.has(it.aid) || it._legacyDone;
   });
   S.favRev = (S.favRev || 0) + 1;
 }
 function findItem(aid) {
-  return S.favorites.find((x) => x.aid === aid) || S.searchItems.find((x) => x.aid === aid) || null;
+  const pools = [S.favorites, S.searchItems, S.discover.items, S.watchList.items, S.rank.items];
+  for (const pool of pools) {
+    const x = (pool || []).find((y) => y.aid === aid);
+    if (x) return x;
+  }
+  return null;
+}
+const isFavPage = () => ['all', 'undone', 'done'].includes(S.nav);
+const isListPage = () => ['discover', 'watch', 'rank'].includes(S.nav);
+function adoptItems(raw) {
+  const items = annotateFavorites(raw);
+  items.forEach((it, i) => {
+    const src = (raw || [])[i];
+    if (src && src.is_fav != null) it.is_fav = !!src.is_fav;
+  });
+  return items;
 }
 
 /* ---------------------------------------------------------------- 过滤 / 排序 */
@@ -142,39 +169,62 @@ const SORT_FN = {
 };
 
 function visibleItems() {
-  let arr = S.searchMode ? S.searchItems.slice() : S.favorites.slice();
-  if (!S.searchMode) {
-    arr = arr.filter((it) => {
-      if (S.nav === 'undone' && it.downloaded) return false;
-      if (S.nav === 'done' && !it.downloaded) return false;
-      if (S.cat && it.category !== S.cat) return false;
-      if (S.keyword) {
-        const k = S.keyword.toLowerCase();
-        if (!((it.title + ' ' + it.author + ' ' + it.aid).toLowerCase().includes(k))) return false;
-      }
-      return true;
-    });
+  if (S.searchMode) {
+    let arr = S.searchItems.slice();
+    if (S.onlyNew) arr = arr.filter((it) => !it.downloaded);
+    return arr; // 搜索结果保持服务端相关度顺序
   }
+  if (S.nav === 'discover') return (S.discover.items || []).slice();
+  if (S.nav === 'watch') return (S.watchList.items || []).slice();
+  if (S.nav === 'rank') return (S.rank.items || []).slice();
+  if (S.nav === 'msgs') return (S.msgs.items || []).slice();
+  let arr = S.favorites.slice();
+  arr = arr.filter((it) => {
+    if (S.nav === 'undone' && it.downloaded) return false;
+    if (S.nav === 'done' && !it.downloaded) return false;
+    if (S.cat && it.category !== S.cat) return false;
+    if (S.keyword) {
+      const k = S.keyword.toLowerCase();
+      if (!((it.title + ' ' + it.author + ' ' + it.aid).toLowerCase().includes(k))) return false;
+    }
+    return true;
+  });
   if (S.onlyNew) arr = arr.filter((it) => !it.downloaded);
-  if (S.searchMode && (S.sort === 'time_desc' || S.sort === 'time_asc')) {
-    // 搜索结果保持服务端相关度顺序
-  } else {
-    arr.sort(SORT_FN[S.sort] || SORT_FN.time_desc);
-  }
+  arr.sort(SORT_FN[S.sort] || SORT_FN.time_desc);
   return arr;
 }
 
 /* ---------------------------------------------------------------- 侧栏 / 顶栏 */
+function renderAccount() {
+  $('#accountName').textContent = S.user || '未登录';
+  const ui = S.userInfo || {};
+  $('#accLevel').textContent = ui.level != null ? ui.level : '-';
+  $('#accExp').textContent = ui.exp != null
+    ? `${ui.exp}/${ui.nextLevelExp != null ? ui.nextLevelExp : '-'}` +
+      (ui.expPercent != null ? ` (${Number(ui.expPercent).toFixed(1)}%)` : '')
+    : '';
+  $('#accCoins').textContent = ui.coin != null ? ui.coin : '-';
+  $('#accFavs').textContent = (ui.album_favorites != null ? ui.album_favorites : '-') + '/' +
+    (ui.album_favorites_max != null ? ui.album_favorites_max : '-');
+  const bar = $('#accBar');
+  if (bar) bar.style.width = Math.max(0, Math.min(100, Number(ui.expPercent) || 0)) + '%';
+  const b = $('#checkinBtn');
+  if (b) {
+    b.disabled = !S.user || S.checkinDone;
+    b.innerHTML = `<svg class="ico"><use href="#i-cal"/></svg>${S.checkinDone ? '已打卡' : '每日打卡'}`;
+  }
+}
+
 function renderNav() {
   const favs = S.favorites;
   const done = favs.filter((x) => x.downloaded).length;
   $('#cntAll').textContent = favs.length;
   $('#cntDone').textContent = done;
   $('#cntUndone').textContent = favs.length - done;
-  $$('#nav .nav-item').forEach((b) => {
+  $$('#nav .nav-item, #nav2 .nav-item').forEach((b) => {
     b.classList.toggle('active', !S.searchMode && b.dataset.nav === S.nav);
   });
-  // 分类
+  // 分类（仅收藏页有效）
   const counts = new Map();
   favs.forEach((it) => {
     const c = it.category || '其他';
@@ -190,29 +240,79 @@ function renderNav() {
       <span class="cat-name">${esc(c)}</span><span class="cat-count">${counts.get(c)}</span></button>`;
   });
   $('#catList').innerHTML = html;
-  $('#accountName').textContent = S.user || '未登录';
+  const hideCat = isListPage() || !!S.searchMode;
+  $('#catList').classList.toggle('hidden', hideCat);
+  $('#catTitle').classList.toggle('hidden', hideCat);
+  renderAccount();
+}
+
+const PAGE_META = {
+  discover: ['发现', 'DISCOVER · 热门推荐'],
+  all: ['全部收藏', 'LIBRARY'],
+  undone: ['未下载', 'LIBRARY'],
+  done: ['已下载', 'LIBRARY'],
+  watch: ['观看记录', 'HISTORY'],
+  rank: ['排行榜', 'RANKING'],
+  msgs: ['留言记录', 'MESSAGES'],
+};
+
+function pageHtml(page, pages, total, unit) {
+  return `<span class="chip">第 ${page} / ${pages} 页 · 共 ${total} ${unit || '条'}</span>
+    <button class="btn small" id="pagePrev" ${page <= 1 ? 'disabled' : ''}>上一页</button>
+    <button class="btn small" id="pageNext" ${page >= pages ? 'disabled' : ''}>下一页</button>`;
 }
 
 function renderHead() {
-  const title = S.searchMode ? '搜索结果'
-    : S.nav === 'undone' ? '未下载' : S.nav === 'done' ? '已下载' : '全部收藏';
+  let title, kicker;
+  if (S.searchMode) {
+    title = '搜索结果';
+    kicker = 'SEARCH · ' + S.searchKw;
+  } else {
+    const m = PAGE_META[S.nav] || PAGE_META.all;
+    title = m[0];
+    kicker = m[1];
+    if (S.nav === 'msgs') kicker += ' · 全站最新留言';
+  }
   $('#pageTitle').textContent = title;
-  $('#kicker').textContent = S.searchMode ? ('SEARCH · ' + S.searchKw) : 'LIBRARY';
-  $('#chipCount').textContent = S.viewItems.length + ' 部';
+  $('#kicker').textContent = kicker;
+  const unit = (S.nav === 'msgs' && !S.searchMode) ? '条' : '部';
+  let _shown = S.viewItems.length;
+  if (S.searchMode) _shown = S.searchTotal;
+  else if (S.nav === 'discover') _shown = S.discover.total;
+  else if (S.nav === 'watch') _shown = S.watchList.total;
+  else if (S.nav === 'rank') _shown = S.rank.total;
+  else if (S.nav === 'msgs') _shown = S.msgs.total;
+  $('#chipCount').textContent = (_shown || S.viewItems.length) + ' ' + unit;
   const right = $('#headRight');
   if (S.searchMode) {
-    right.innerHTML = `<span class="chip">第 ${S.searchPage} / ${S.searchPages} 页 · 共 ${S.searchTotal} 条</span>
-      <button class="btn small" id="pagePrev" ${S.searchPage <= 1 ? 'disabled' : ''}>上一页</button>
-      <button class="btn small" id="pageNext" ${S.searchPage >= S.searchPages ? 'disabled' : ''}>下一页</button>`;
+    right.innerHTML = pageHtml(S.searchPage, S.searchPages, S.searchTotal, '条');
+  } else if (S.nav === 'discover') {
+    right.innerHTML = pageHtml(S.discover.page, S.discover.pages, S.discover.total, '部');
+  } else if (S.nav === 'watch') {
+    right.innerHTML = pageHtml(S.watchList.page, S.watchList.pages, S.watchList.total, '部');
+  } else if (S.nav === 'rank') {
+    const kinds = [['week', '周榜'], ['day', '日榜'], ['month', '月榜']];
+    right.innerHTML = `<div class="rank-tabs">${kinds.map(([k, n]) =>
+      `<button class="btn small ${S.rank.kind === k ? 'on' : ''}" data-rank="${k}">${n}</button>`).join('')}</div>` +
+      pageHtml(S.rank.page, S.rank.pages, S.rank.total, '部');
+  } else if (S.nav === 'msgs') {
+    right.innerHTML = pageHtml(S.msgs.page, S.msgs.pages, S.msgs.total, '条');
   } else {
     const done = S.favorites.filter((x) => x.downloaded).length;
     right.innerHTML = `<span class="chip">收藏 ${S.favorites.length}</span>
       <span class="chip">已下载 ${done}</span>`;
   }
   $('#sortSel').value = S.sort;
+  $('#sortSel').classList.toggle('hidden', !(isFavPage() || S.searchMode));
   $('#onlyNew').checked = S.onlyNew;
+  $('#onlyNew').closest('label').classList.toggle('hidden', !(isFavPage() || S.searchMode));
+  $('#discFilters').classList.toggle('hidden', !(S.nav === 'discover' && !S.searchMode));
+  $('#discTime').value = S.discover.time;
+  $('#discCat').value = S.discover.cat;
+  $('#discOrder').value = S.discover.order;
   $('#backFav').classList.toggle('hidden', !S.searchMode);
-  $('#refreshBtn').classList.toggle('hidden', S.searchMode);
+  $('#refreshBtn').classList.toggle('hidden', S.searchMode || !isFavPage());
+  $('#viewSeg').classList.toggle('hidden', S.nav === 'msgs' && !S.searchMode);
   $$('#viewSeg button').forEach((b) => b.classList.toggle('on', b.dataset.view === S.view));
   $('#searchInput').value = S.searchMode ? S.searchKw : S.keyword;
   $('#searchClear').classList.toggle('hidden', !$('#searchInput').value);
@@ -221,22 +321,41 @@ function renderHead() {
 /* ---------------------------------------------------------------- 内容渲染 */
 function updateLoading() {
   const loading = $('#loading');
-  loading.classList.toggle('hidden', !(S.favLoading || S.searchLoading));
-  if (S.favLoading) $('#loadingText').textContent = S.favProgress || '正在加载收藏…';
-  else if (S.searchLoading) $('#loadingText').textContent = '正在搜索…';
+  const busy = S.favLoading || S.searchLoading || S.discover.loading || S.watchList.loading ||
+    S.rank.loading || S.msgs.loading;
+  loading.classList.toggle('hidden', !busy);
+  if (!busy) return;
+  let text = '正在加载…';
+  if (S.favLoading) text = S.favProgress || '正在加载收藏…';
+  else if (S.searchLoading) text = '正在搜索…';
+  else if (S.discover.loading) text = '正在加载发现…';
+  else if (S.watchList.loading) text = '正在加载观看记录…';
+  else if (S.rank.loading) text = '正在加载排行榜…';
+  else if (S.msgs.loading) text = '正在加载留言记录…';
+  $('#loadingText').textContent = text;
 }
 
 function renderContent() {
   const items = S.viewItems;
+  const msgsMode = S.nav === 'msgs' && !S.searchMode;
   const grid = $('#grid');
   const list = $('#list');
+  const msgs = $('#msgs');
   const empty = $('#empty');
-  grid.classList.toggle('hidden', S.view !== 'grid' || !items.length);
-  list.classList.toggle('hidden', S.view !== 'list' || !items.length);
-  empty.classList.toggle('hidden', items.length > 0 || S.favLoading);
+  const busy = S.favLoading || S.searchLoading || S.discover.loading || S.watchList.loading ||
+    S.rank.loading || S.msgs.loading;
+  grid.classList.toggle('hidden', msgsMode || S.view !== 'grid' || !items.length);
+  list.classList.toggle('hidden', msgsMode || S.view !== 'list' || !items.length);
+  msgs.classList.toggle('hidden', !msgsMode || !items.length);
+  empty.classList.toggle('hidden', items.length > 0 || busy);
   if (!items.length) {
+    if (msgsMode) { renderMsgs(items); grid.innerHTML = ''; list.innerHTML = ''; return; }
     let big = '这里还没有内容', sub = '登录并刷新收藏，或换个筛选条件。';
-    if (S.searchMode) { big = '没有搜索结果'; sub = '换个关键词试试，支持 +包含 / -排除。'; }
+    if (S.searchMode) { big = '没有搜索结果'; sub = '换个关键词或筛选条件试试，支持 +包含 / -排除。'; }
+    else if (S.nav === 'discover') { big = '没有发现内容'; sub = '换个时间/分类/排序再试。'; }
+    else if (S.nav === 'watch') { big = '还没有观看记录'; sub = '在详情页点「观看」后，这里会记录看到哪一话。'; }
+    else if (S.nav === 'rank') { big = '排行榜暂时没有内容'; sub = '稍后再试，或切换其它榜单。'; }
+    else if (S.nav === 'msgs') { big = '还没有留言记录'; sub = '你在评论区发的留言会显示在这里。'; }
     else if (S.nav === 'undone' && S.favorites.length) { big = '全部下载完成'; sub = '没有未下载的收藏了。'; }
     else if (S.nav === 'done' && S.favorites.length) { big = '还没有已下载的漫画'; sub = '去「全部收藏」挑几部吧。'; }
     else if (S.favorites.length && (S.cat || S.keyword || S.onlyNew)) { big = '没有符合条件的漫画'; sub = '清空搜索或切换分类看看。'; }
@@ -245,6 +364,13 @@ function renderContent() {
       <div class="big">${esc(big)}</div><div class="sub">${esc(sub)}</div>`;
     grid.innerHTML = '';
     list.innerHTML = '';
+    msgs.innerHTML = '';
+    return;
+  }
+  if (msgsMode) {
+    grid.innerHTML = '';
+    list.innerHTML = '';
+    renderMsgs(items);
     return;
   }
   if (S.view === 'grid') {
@@ -397,7 +523,8 @@ function renderAll(force) {
   updateLoading();
   // 列表「结构」没变时只同步勾选/当前/下载状态，绝不重建几百张卡片
   const key = [S.favRev, S.view, S.searchMode ? 1 : 0, S.searchKw, S.searchPage, S.nav,
-               S.cat, S.keyword, S.onlyNew ? 1 : 0, S.sort].join('\u0001');
+               S.cat, S.keyword, S.onlyNew ? 1 : 0, S.sort, S.searchTime, S.searchCat,
+               S.searchOrder, S.rank.kind].join('\u0001');
   if (!force && key === S._renderKey) {
     syncCardVisuals();
     return;
@@ -407,12 +534,14 @@ function renderAll(force) {
 }
 
 function syncCardVisuals() {
+  const byId = new Map(S.viewItems.map((x) => [x.aid, x]));
   $$('#grid .card').forEach((c) => {
     const aid = c.dataset.aid;
     c.classList.toggle('checked', S.checked.has(aid));
     c.classList.toggle('current', S.detailAid === aid);
+    const it = byId.get(aid);
+    if (it) c.classList.toggle('done', !!it.downloaded);
   });
-  const byId = new Map(S.viewItems.map((x) => [x.aid, x]));
   $$('#list .list-row').forEach((r) => {
     const aid = r.dataset.aid;
     r.classList.toggle('checked', S.checked.has(aid));
@@ -587,22 +716,20 @@ async function doSearch(page = 1) {
   if (!kw) { exitSearch(); return; }
   if (!api()) return;
   if (!S.user) { toast('请先登录'); return; }
+  if (!S.searchMode) S.prevNav = S.nav;
   setStatus(`正在搜索「${kw}」第 ${page} 页…`);
   S.searchLoading = true;
   updateLoading();
   let r;
-  try { r = await api().search(kw, page); } catch (e) { r = { ok: false, error: String(e) }; }
+  try {
+    r = await api().search(kw, page, S.searchTime, S.searchCat, S.searchOrder);
+  } catch (e) { r = { ok: false, error: String(e) }; }
   S.searchLoading = false;
   updateLoading();
   if (!r || !r.ok) { toast((r && r.error) || '搜索失败'); setStatus('搜索失败'); return; }
   S.searchMode = true;
   S.searchKw = kw;
-  S.searchItems = annotateFavorites(r.items);
-  // 保留 is_fav（annotateFavorites 默认 true，这里按后端返回）
-  S.searchItems.forEach((it, i) => {
-    const src = r.items[i];
-    if (src && src.is_fav != null) it.is_fav = !!src.is_fav;
-  });
+  S.searchItems = adoptItems(r.items);
   S.searchPage = r.page;
   S.searchPages = r.pages;
   S.searchTotal = r.total;
@@ -623,11 +750,136 @@ function exitSearch() {
   S.searchPage = 1;
   S.searchPages = 1;
   S.searchTotal = 0;
-  S.nav = 'all';
+  S.nav = S.prevNav || 'all';
   S.checked.clear();
   S.favRev = (S.favRev || 0) + 1;
   renderAll();
-  setStatus('已返回收藏列表');
+  setStatus('已返回');
+}
+
+/* ---------------------------------------------------------------- 发现 / 观看记录 / 排行榜 / 留言 */
+async function loadDiscover(page = 1) {
+  const d = S.discover;
+  if (!api() || !S.user) return;
+  d.loading = true;
+  updateLoading();
+  setStatus('正在加载发现…');
+  let r;
+  try { r = await api().discover(page, d.time, d.cat, d.order); } catch (e) { r = { ok: false, error: String(e) }; }
+  d.loading = false;
+  updateLoading();
+  if (!r || !r.ok) { toast((r && r.error) || '加载发现失败'); renderAll(); return; }
+  d.items = adoptItems(r.items);
+  d.page = r.page;
+  d.pages = r.pages;
+  d.total = r.total;
+  S.favRev = (S.favRev || 0) + 1;
+  S.viewItems = visibleItems();
+  renderAll();
+  setStatus(`发现 · 第 ${d.page}/${d.pages} 页 · 共 ${d.total} 部`);
+}
+
+async function loadWatchList(page = 1) {
+  const w = S.watchList;
+  if (!api() || !S.user) return;
+  w.loading = true;
+  updateLoading();
+  setStatus('正在加载观看记录…');
+  let r;
+  try { r = await api().watch_list(page); } catch (e) { r = { ok: false, error: String(e) }; }
+  w.loading = false;
+  updateLoading();
+  if (!r || !r.ok) { toast((r && r.error) || '加载观看记录失败'); renderAll(); return; }
+  w.items = adoptItems(r.items);
+  w.page = r.page;
+  w.pages = r.pages;
+  w.total = r.total;
+  S.favRev = (S.favRev || 0) + 1;
+  S.viewItems = visibleItems();
+  renderAll();
+  setStatus(`观看记录 · 第 ${w.page}/${w.pages} 页 · 共 ${w.total} 部`);
+}
+
+async function loadRank(kind, page = 1) {
+  const rk = S.rank;
+  if (!api() || !S.user) return;
+  rk.kind = kind || rk.kind || 'week';
+  rk.loading = true;
+  updateLoading();
+  setStatus('正在加载排行榜…');
+  let r;
+  try { r = await api().rankings(rk.kind, page); } catch (e) { r = { ok: false, error: String(e) }; }
+  rk.loading = false;
+  updateLoading();
+  if (!r || !r.ok) { toast((r && r.error) || '加载排行榜失败'); renderAll(); return; }
+  rk.items = adoptItems(r.items);
+  rk.page = r.page;
+  rk.pages = r.pages;
+  rk.total = r.total;
+  S.favRev = (S.favRev || 0) + 1;
+  S.viewItems = visibleItems();
+  renderAll();
+  setStatus(`排行榜（${rk.kind === 'day' ? '日榜' : rk.kind === 'month' ? '月榜' : '周榜'}） · 第 ${rk.page}/${rk.pages} 页 · 共 ${rk.total} 部`);
+}
+
+async function loadMsgs(page = 1) {
+  const ms = S.msgs;
+  if (!api() || !S.user) return;
+  ms.loading = true;
+  updateLoading();
+  setStatus('正在加载留言记录…');
+  let r;
+  try { r = await api().messages(page); } catch (e) { r = { ok: false, error: String(e) }; }
+  ms.loading = false;
+  updateLoading();
+  if (!r || !r.ok) { toast((r && r.error) || '加载留言记录失败'); renderAll(); return; }
+  ms.items = r.items || [];
+  ms.page = r.page;
+  ms.pages = r.pages;
+  ms.total = r.total;
+  S.favRev = (S.favRev || 0) + 1;
+  S.viewItems = visibleItems();
+  renderAll();
+  setStatus(`留言记录 · 第 ${ms.page}/${ms.pages} 页 · 共 ${ms.total} 条`);
+}
+
+function renderMsgs(items) {
+  const box = $('#msgs');
+  box.innerHTML = items.map((m) => `<div class="msg-item">
+      <div class="msg-head">
+        <span class="msg-user">${esc(m.user || '匿名')}</span>
+        <span class="msg-time">${esc(m.time || '')}</span>
+        <span class="msg-likes">${m.likes ? '赞 ' + esc(String(m.likes)) : ''}</span>
+      </div>
+      ${m.aid && m.album ? `<div class="msg-album" data-aid="${esc(m.aid)}">${esc(m.album)}</div>` : ''}
+      <div class="msg-body">${esc(m.content || '')}</div>
+    </div>`).join('');
+}
+
+function loadCurrentPage() {
+  if (S.searchMode) return;
+  if (S.nav === 'discover') loadDiscover(S.discover.page || 1);
+  else if (S.nav === 'watch') loadWatchList(S.watchList.page || 1);
+  else if (S.nav === 'rank') loadRank(S.rank.kind || 'week', S.rank.page || 1);
+  else if (S.nav === 'msgs') loadMsgs(S.msgs.page || 1);
+}
+
+async function doCheckin() {
+  if (!api() || !S.user || S.checkinDone) return;
+  const b = $('#checkinBtn');
+  if (b) b.disabled = true;
+  let r;
+  try { r = await api().checkin(); } catch (e) { r = { ok: false, error: String(e) }; }
+  if (r && r.ok) {
+    S.checkinDone = true;
+    if (r.user_info) S.userInfo = r.user_info;
+    renderAccount();
+    toast(r.already ? '今天已经打过卡了' : ('打卡成功' + (r.rewards ? '：' + r.rewards : '')));
+    setStatus(r.msg || '打卡完成');
+  } else {
+    toast((r && r.error) || '打卡失败');
+    renderAccount();
+  }
 }
 
 /* ---------------------------------------------------------------- 刷新收藏 */
@@ -808,6 +1060,8 @@ function openSettings() {
   $('#setPhoto').value = c.photo_threads || 8;
   $('#setFav').value = c.fav_workers || 4;
   $('#setOnlyNew').checked = !!c.only_new;
+  $('#setAutoCheckin').checked = c.auto_checkin !== false;
+  $('#setTray').checked = c.tray !== false;
   S.settingsOpen = true;
   markThemeCards();
   $('#modalSettings').classList.remove('hidden');
@@ -830,6 +1084,8 @@ async function saveSettings() {
     photo_threads: parseInt($('#setPhoto').value, 10) || 8,
     fav_workers: parseInt($('#setFav').value, 10) || 4,
     only_new: $('#setOnlyNew').checked,
+    auto_checkin: $('#setAutoCheckin').checked,
+    tray: $('#setTray').checked,
     theme: S.theme,
   };
   let r;
@@ -899,6 +1155,7 @@ async function ctxAction(act) {
 
 /* ---------------------------------------------------------------- 登录 */
 function showLogin() {
+  document.body.classList.add('logged-out');
   $('#login').classList.remove('hidden');
   $('#workspace').classList.add('hidden');
   syncAccounts();
@@ -920,6 +1177,9 @@ async function doLogin() {
   if (!r || !r.ok) { $('#loginMsg').textContent = (r && r.error) || '登录失败'; return; }
   $('#loginMsg').textContent = '';
   S.user = r.user;
+  S.userInfo = r.user_info || {};
+  S.checkinDone = false;
+  S.nav = 'all';
   S.favorites = annotateFavorites(r.favorites || []);
   reindex();
   await loadRecords();
@@ -929,9 +1189,10 @@ async function doLogin() {
   setTimeout(refreshFavorites, 60);
 }
 async function enterApp() {
+  document.body.classList.remove('logged-out');
   $('#login').classList.add('hidden');
   $('#workspace').classList.remove('hidden');
-  $('#accountName').textContent = S.user;
+  renderAccount();
   S.viewItems = visibleItems();
   renderAll();
   setStatus(`登录成功：${S.user}`);
@@ -939,6 +1200,8 @@ async function enterApp() {
 async function logout() {
   try { await api().logout(); } catch (e) { /* ignore */ }
   S.user = '';
+  S.userInfo = {};
+  S.checkinDone = false;
   S.favorites = [];
   S.searchItems = [];
   S.searchMode = false;
@@ -949,26 +1212,52 @@ async function logout() {
   S.detailAid = '';
   S.records = [];
   S.recordIds = new Set();
+  S.discover.items = []; S.watchList.items = []; S.rank.items = []; S.msgs.items = [];
   closeDetail();
   showLogin();
+  renderAccount();
 }
 
 /* ---------------------------------------------------------------- 事件绑定 */
 function bindUI() {
   // 窗口
   $('#winMin').addEventListener('click', () => api().win_minimize());
-  $('#winMax').addEventListener('click', () => api().win_toggle_max());
+  $('#winMax').addEventListener('click', () => api().win_toggle_max().then((r) => applyMaxIcon(r && r.maximized)));
   $('#winClose').addEventListener('click', () => api().win_close());
-  $('#titlebar').addEventListener('mousedown', (e) => {
-    if (e.target.closest('button, input, .searchbox')) return;
-    if (e.detail === 2) { api().win_toggle_max(); return; }
-    api().win_drag();
+  function applyMaxIcon(v) {
+    S.maximized = !!v;
+    $('#winMax').classList.toggle('restore', S.maximized);
+    $('#winMax').title = S.maximized ? '还原' : '最大化';
+  }
+  api().win_is_max().then((r) => applyMaxIcon(r && r.maximized)).catch(() => {});
+  // 自绘拖动：不用窗口原生 drag，保证能跨显示器 / 半屏最大化后还原
+  const tb = $('#titlebar');
+  let drag = null;
+  tb.addEventListener('mousedown', (e) => {
+    if (e.button !== 0) return;
+    if (e.target.closest('button, input, select, .searchbox, .pop, .winbtns')) return;
+    if (e.detail === 2) { api().win_toggle_max().then((r) => applyMaxIcon(r && r.maximized)); return; }
+    drag = { sx: Math.round(e.screenX * (window.devicePixelRatio || 1)), sy: Math.round(e.screenY * (window.devicePixelRatio || 1)), moved: 0 };
   });
-  $('#titlebar').addEventListener('dblclick', (e) => {
-    if (e.target.closest('button, input, .searchbox')) return;
+  window.addEventListener('mousemove', (e) => {
+    if (!drag) return;
+    drag.moved++;
+    if (drag.moved < 3) return;
+    api().win_drag(drag.sx, drag.sy, Math.round(e.screenX * (window.devicePixelRatio || 1)), Math.round(e.screenY * (window.devicePixelRatio || 1)));
   });
+  window.addEventListener('mouseup', (e) => {
+    if (!drag) return;
+    const d = drag;
+    drag = null;
+    if (d.moved < 3) return;
+    api().win_drag_end(Math.round(e.screenX * (window.devicePixelRatio || 1)), Math.round(e.screenY * (window.devicePixelRatio || 1))).then((r) => {
+      if (r && typeof r.maximized === 'boolean') applyMaxIcon(r.maximized);
+    }).catch(() => {});
+  });
+  $('#titlebar').addEventListener('dblclick', (e) => { e.preventDefault(); });
   $$('.rz').forEach((z) => z.addEventListener('mousedown', (e) => {
     e.preventDefault();
+    e.stopPropagation();
     api().win_resize(z.dataset.edge);
   }));
 
@@ -998,29 +1287,67 @@ function bindUI() {
     if (S.searchMode) exitSearch(); else { S.keyword = ''; renderAll(); }
     si.focus();
   });
+  // 搜索筛选面板
+  const panel = $('#searchPanel');
+  $('#searchFilterBtn').addEventListener('click', (e) => {
+    e.stopPropagation();
+    panel.classList.toggle('hidden');
+  });
+  $('#searchTime').addEventListener('change', (e) => { S.searchTime = e.target.value; });
+  $('#searchCat').addEventListener('change', (e) => { S.searchCat = e.target.value; });
+  $('#searchOrder').addEventListener('change', (e) => { S.searchOrder = e.target.value; });
+  $('#searchReset').addEventListener('click', () => {
+    S.searchTime = 'a'; S.searchCat = '0'; S.searchOrder = 'mr';
+    $('#searchTime').value = 'a'; $('#searchCat').value = '0'; $('#searchOrder').value = 'mr';
+  });
+  $('#searchApply').addEventListener('click', () => {
+    panel.classList.add('hidden');
+    if (($('#searchInput').value || '').trim()) doSearch(1);
+  });
+  document.addEventListener('mousedown', (e) => {
+    if (!panel.classList.contains('hidden') && !e.target.closest('#searchPanel') &&
+        !e.target.closest('#searchFilterBtn')) panel.classList.add('hidden');
+  });
   $('#backFav').addEventListener('click', exitSearch);
   $('#refreshBtn').addEventListener('click', refreshFavorites);
 
-  // 侧栏
-  $('#nav').addEventListener('click', (e) => {
+  // 侧栏导航
+  function onNavClick(e) {
     const b = e.target.closest('.nav-item');
-    if (!b) return;
+    if (!b || !b.dataset.nav) return;
     if (S.searchMode) { S.searchMode = false; S.searchItems = []; }
     S.nav = b.dataset.nav;
     S.cat = '';
+    S.checked.clear();
+    S.lastIndex = -1;
+    S.favRev = (S.favRev || 0) + 1;
+    S.viewItems = visibleItems();
     renderAll();
-  });
+    loadCurrentPage();
+  }
+  $('#nav').addEventListener('click', onNavClick);
+  $('#nav2').addEventListener('click', onNavClick);
   $('#catList').addEventListener('click', (e) => {
     const b = e.target.closest('.cat-item');
     if (!b) return;
     if (S.searchMode) { S.searchMode = false; S.searchItems = []; }
+    if (isListPage()) S.nav = 'all';
     S.cat = b.dataset.cat || '';
+    S.favRev = (S.favRev || 0) + 1;
+    S.viewItems = visibleItems();
     renderAll();
   });
   $('#openRecords').addEventListener('click', openRecordsModal);
   $('#openSettings').addEventListener('click', openSettings);
-  $('#openSearch').addEventListener('click', () => { si.focus(); si.select(); });
-  $('#logoutBtn').addEventListener('click', logout);
+  $('#logoutBtn').addEventListener('click', () => {
+    if (!S.user) { showLogin(); return; }
+    $('#confirmAcc').textContent = S.user;
+    $('#modalConfirm').classList.remove('hidden');
+  });
+  $('#confirmSwitch').addEventListener('click', () => {
+    closeModal('modalConfirm');
+    logout();
+  });
 
   // 工具行
   $('#viewSeg').addEventListener('click', (e) => {
@@ -1045,6 +1372,8 @@ function bindUI() {
 
   // 内容区
   $('#content').addEventListener('click', (e) => {
+    const msg = e.target.closest('.msg-album');
+    if (msg) { openDetail(msg.dataset.aid); return; }
     const card = e.target.closest('.card, .list-row');
     if (!card) return;
     const aid = card.dataset.aid;
@@ -1064,8 +1393,17 @@ function bindUI() {
     showCtx(e, card.dataset.aid);
   });
   $('#headRight').addEventListener('click', (e) => {
-    if (e.target.id === 'pagePrev') doSearch(Math.max(1, S.searchPage - 1));
-    if (e.target.id === 'pageNext') doSearch(S.searchPage + 1);
+    const tab = e.target.closest('[data-rank]');
+    if (tab) { loadRank(tab.dataset.rank, 1); return; }
+    const prev = e.target.closest('#pagePrev');
+    const next = e.target.closest('#pageNext');
+    if (!prev && !next) return;
+    const dir = next ? 1 : -1;
+    if (S.searchMode) doSearch(S.searchPage + dir);
+    else if (S.nav === 'discover') loadDiscover(S.discover.page + dir);
+    else if (S.nav === 'watch') loadWatchList(S.watchList.page + dir);
+    else if (S.nav === 'rank') loadRank(S.rank.kind, S.rank.page + dir);
+    else if (S.nav === 'msgs') loadMsgs(S.msgs.page + dir);
   });
 
   // 选中条
@@ -1110,12 +1448,14 @@ function bindUI() {
     }
     if (e.key === 'Escape') {
       if (!$('#ctx').classList.contains('hidden')) { $('#ctx').classList.add('hidden'); return; }
+      if (!$('#searchPanel').classList.contains('hidden')) { $('#searchPanel').classList.add('hidden'); return; }
+      if (!$('#modalConfirm').classList.contains('hidden')) { closeModal('modalConfirm'); return; }
       if (!$('#modalRecords').classList.contains('hidden')) { closeModal('modalRecords'); return; }
       if (!$('#modalSettings').classList.contains('hidden')) { closeModal('modalSettings'); return; }
       if (S.detailAid) closeDetail();
       return;
     }
-    if (e.key === '/' && document.activeElement.tagName !== 'INPUT') {
+    if (e.key === '/' && !['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement.tagName)) {
       e.preventDefault();
       si.focus();
     }
@@ -1220,6 +1560,13 @@ function bindUI() {
     $('#eyeBtn').textContent = p.type === 'password' ? '显示' : '隐藏';
   });
 
+  // 发现筛选
+  $('#discTime').addEventListener('change', (e) => { S.discover.time = e.target.value; loadDiscover(1); });
+  $('#discCat').addEventListener('change', (e) => { S.discover.cat = e.target.value; loadDiscover(1); });
+  $('#discOrder').addEventListener('change', (e) => { S.discover.order = e.target.value; loadDiscover(1); });
+  // 打卡
+  $('#checkinBtn').addEventListener('click', doCheckin);
+
   // 右键菜单动作
   $('#ctx').addEventListener('click', (e) => {
     const b = e.target.closest('[data-ctx]');
@@ -1269,6 +1616,14 @@ window.__pyEvent = function (name, d) {
       renderAll();
       toast('刷新收藏失败：' + d.error);
       setStatus('收藏刷新失败');
+      return;
+    }
+    if (name === 'checkin') {
+      if (d && d.user_info) S.userInfo = d.user_info;
+      S.checkinDone = true;
+      renderAccount();
+      if (d && d.auto) toast(d.already ? '今日已自动打卡' : '已自动打卡');
+      else if (d && d.msg) setStatus(d.msg);
       return;
     }
     if (name === 'dl_start') {
@@ -1332,6 +1687,8 @@ async function boot() {
   const b = await api().boot();
   S.cfg = b.config || {};
   S.accounts = b.accounts || [];
+  S.userInfo = b.user_info || {};
+  S.checkinDone = !!b.checkin_done;
   S.theme = S.cfg.theme === 'dark' ? 'dark' : 'light';
   S.view = S.cfg.view_mode === 'list' ? 'list' : 'grid';
   // 兼容旧版 Tk 配置里的 sort_mode（中文标签）；只接受新版排序值
@@ -1342,8 +1699,8 @@ async function boot() {
   S.records = b.records || [];
   S.recordIds = new Set(S.records.map((x) => String(x.id)));
   setTheme(S.theme, false);
-  $('#verText').textContent = 'v' + (b.version || '1.4.1');
-  $('#loginVer').textContent = 'v' + (b.version || '1.4.1');
+  $('#verText').textContent = 'v' + (b.version || '1.5.0');
+  $('#loginVer').textContent = 'v' + (b.version || '1.5.0');
   syncAccounts();
   bindUI();
   if (b.last_user) {
@@ -1353,6 +1710,8 @@ async function boot() {
       if (acc && acc.password) $('#loginPwd').value = acc.password;
     } catch (e) { /* ignore */ }
   }
+  // 未登录时顶栏搜索框隐藏（需求6）
+  document.body.classList.add('logged-out');
   // 若上次会话已登录（缓存），仍需点击登录；这里展示登录页
   $('#loginBtn').focus();
   $('#login').classList.remove('hidden');

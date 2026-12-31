@@ -223,6 +223,9 @@ def default_config():
         "view_mode": "list",
         "sort_mode": SORT_TIME_DESC,
         "theme": "light",
+        "auto_checkin": True,
+        "tray": True,
+        "only_new": False,
         "last_user": "",
     }
 

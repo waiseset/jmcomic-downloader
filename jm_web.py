@@ -10,13 +10,15 @@ import json
 import time
 import base64
 import queue
+import re
+import html as _html
 import asyncio
 import threading
 import traceback
 
 import jm_gui as core
 
-APP_VERSION = "1.4.1"
+APP_VERSION = "1.5.0"
 TITLE = "JMComic 收藏下载器"
 
 VERSION = APP_VERSION
@@ -76,6 +78,35 @@ def _thumb_data_url(path, aid):
     except Exception:
         return _scaled_data_url(path, 320, 70)
 
+
+def _draw_app_icon(size=64):
+    """原 JM 图标样式，白底黑图案（托盘兜底用）。"""
+    try:
+        from PIL import Image, ImageDraw, ImageFont
+        S = max(16, int(size))
+        K = 4  # 超采样
+        W = S * K
+        im = Image.new("RGBA", (W, W), (0, 0, 0, 0))
+        d = ImageDraw.Draw(im)
+        r = int(W * 0.22)
+        d.rounded_rectangle([0, 0, W - 1, W - 1], radius=r, fill=(255, 255, 255, 255),
+                            outline=(28, 28, 30, 255), width=max(1, int(W * 0.03)))
+        ink = (24, 24, 26, 255)
+        def bar(x0, y0, x1, y1, rad):
+            d.rounded_rectangle([int(W * x0), int(W * y0), int(W * x1), int(W * y1)],
+                                radius=int(W * rad), fill=ink)
+        bar(0.21, 0.19, 0.79, 0.33, 0.05)
+        bar(0.21, 0.40, 0.79, 0.54, 0.05)
+        bar(0.21, 0.61, 0.58, 0.70, 0.04)
+        try:
+            f = ImageFont.truetype(r"C:\Windows\Fonts\arialbd.ttf", int(W * 0.19))
+        except Exception:
+            f = ImageFont.load_default()
+        d.text((int(W * 0.55), int(W * 0.605)), "JM", font=f, fill=ink)
+        im = im.resize((S, S), Image.LANCZOS)
+        return im
+    except Exception:
+        return None
 
 def _hwnd_by_title(title):
     import ctypes
@@ -150,6 +181,17 @@ class Bridge:
         self._domain_checked = False
         self._domain_lock = None
         self._version = VERSION
+        self.user_info = {}
+        self.discover_items = []
+        self.watch_items = []
+        self.rank_items = []
+        self.msg_items = []
+        self._maximized = False
+        self._normal_rect = None
+        self._tray = None
+        self._allow_close = False
+        self._checkin_busy = False
+        self._checkin_done = False
 
     # ------------------------------------------------------------ 工具
     def _emit(self, name, payload):
@@ -186,6 +228,36 @@ class Bridge:
                 self.window.evaluate_js(js)
             except Exception:
                 pass
+
+    def _fav_ids(self):
+        ids = set()
+        for it in self.fav_raw or []:
+            v = str(it.get("album_id") or it.get("aid") or "")
+            if v:
+                ids.add(v)
+        return ids
+
+    def _parse_user_info(self, resp):
+        rd = getattr(resp, "res_data", None)
+        if not isinstance(rd, dict):
+            return {}
+        keys = ("uid", "username", "level", "level_name", "exp", "nextLevelExp",
+                "expPercent", "coin", "album_favorites", "album_favorites_max",
+                "charge", "message")
+        return {k: rd.get(k) for k in keys}
+
+    def _refresh_user_info(self):
+        try:
+            if not (self.option and self.user):
+                return {}
+            cli = self.option.new_jm_client()
+            resp = cli.login(self.user, self.pwd)
+            info = self._parse_user_info(resp)
+            if info:
+                self.user_info = info
+            return self.user_info
+        except Exception:
+            return self.user_info
 
     def _log(self, msg):
         self._emit("log", {"text": str(msg)})
@@ -252,6 +324,8 @@ class Bridge:
             "accounts": accounts,
             "last_user": user,
             "favorites": self._annotate(cached),
+            "user_info": self.user_info,
+            "checkin_done": self._checkin_done,
             "records": self._records_list(),
         }
 
@@ -268,7 +342,8 @@ class Bridge:
         if not isinstance(data, dict):
             return {"ok": False}
         allowed = ("out_dir", "suffix", "image_threads", "photo_threads", "album_workers",
-                   "skip_exist", "only_new", "sort_mode", "view_mode", "theme", "fav_workers")
+                   "skip_exist", "only_new", "sort_mode", "view_mode", "theme", "fav_workers",
+                   "auto_checkin", "tray")
         for k in allowed:
             if k in data:
                 self.cfg[k] = data[k]
@@ -339,6 +414,51 @@ class Bridge:
     def _hwnd(self):
         return _hwnd_by_title(TITLE)
 
+    def _get_rect(self, h=None):
+        import ctypes
+        from ctypes import wintypes
+        h = h or self._hwnd()
+        r = wintypes.RECT()
+        ctypes.windll.user32.GetWindowRect(h, ctypes.byref(r))
+        return (r.left, r.top, max(1, r.right - r.left), max(1, r.bottom - r.top))
+
+    def _work_area(self, x=None, y=None):
+        """返回 (left, top, w, h)；给定屏幕坐标时取该坐标所在显示器的工作区。"""
+        import ctypes
+        from ctypes import wintypes
+        if x is not None and y is not None:
+            try:
+                class POINT(ctypes.Structure):
+                    _fields_ = [("x", ctypes.c_long), ("y", ctypes.c_long)]
+
+                class MONITORINFO(ctypes.Structure):
+                    _fields_ = [("cbSize", wintypes.DWORD), ("rcMonitor", wintypes.RECT),
+                                ("rcWork", wintypes.RECT), ("dwFlags", wintypes.DWORD)]
+
+                u = ctypes.windll.user32
+                hmon = u.MonitorFromPoint(POINT(int(x), int(y)), 2)  # DEFAULTTONEAREST
+                mi = MONITORINFO()
+                mi.cbSize = ctypes.sizeof(MONITORINFO)
+                if hmon and u.GetMonitorInfoW(hmon, ctypes.byref(mi)):
+                    r = mi.rcWork
+                    if r.right > r.left and r.bottom > r.top:
+                        return (r.left, r.top, r.right - r.left, r.bottom - r.top)
+            except Exception:
+                pass
+        r = wintypes.RECT()
+        try:
+            ctypes.windll.user32.SystemParametersInfoW(0x0030, 0, ctypes.byref(r), 0)
+            if r.right > r.left and r.bottom > r.top:
+                return (r.left, r.top, r.right - r.left, r.bottom - r.top)
+        except Exception:
+            pass
+        return (0, 0, 1280, 800)
+
+    def _set_rect(self, h, x, y, w, ht):
+        import ctypes
+        ctypes.windll.user32.SetWindowPos(h, 0, int(x), int(y), int(w), int(ht),
+                                          0x0004 | 0x0010)  # NOZORDER | NOACTIVATE
+
     def win_minimize(self):
         import ctypes
         h = self._hwnd()
@@ -348,30 +468,208 @@ class Bridge:
     def win_toggle_max(self):
         import ctypes
         h = self._hwnd()
-        if h:
-            u = ctypes.windll.user32
-            u.ShowWindow(h, 9 if u.IsZoomed(h) else 3)
-            self._apply_round()
+        if not h:
+            return {"maximized": False}
+        u = ctypes.windll.user32
+        if self._maximized:
+            x, y, w, ht = self._normal_rect or self._work_area()
+            if u.IsIconic(h):
+                u.ShowWindow(h, 9)
+            self._set_rect(h, x, y, w, ht)
+            self._maximized = False
+            self._normal_rect = None
+        else:
+            cx, cy, cw, ch = self._get_rect(h)
+            self._normal_rect = (cx, cy, cw, ch)
+            x, y, w, ht = self._work_area(cx + cw // 2, cy + ch // 2)
+            self._set_rect(h, x, y, w, ht)
+            self._maximized = True
+        self._apply_round()
+        return {"maximized": self._maximized}
+
+    def win_is_max(self):
+        return {"maximized": self._maximized}
+
+    def win_bounds(self):
+        h = self._hwnd()
+        if not h:
+            return {"ok": False}
+        x, y, w, ht = self._get_rect(h)
+        return {"ok": True, "x": x, "y": y, "w": w, "h": ht, "maximized": self._maximized}
+
+    def win_move(self, x, y):
+        h = self._hwnd()
+        if not h or self._maximized:
+            return {"ok": False}
+        import ctypes
+        ctypes.windll.user32.SetWindowPos(h, 0, int(x), int(y), 0, 0,
+                                          0x0001 | 0x0004 | 0x0010)  # NOSIZE|NOZORDER|NOACTIVATE
+        return {"ok": True}
+
+    def win_drag_prepare(self, sx, sy):
+        """从最大化状态拖动：先恢复原大小，让光标落在标题栏上。"""
+        if not self._maximized:
+            return {"ok": False}
+        import ctypes
+        h = self._hwnd()
+        if not h:
+            return {"ok": False}
+        wa = self._work_area()
+        nx, ny, nw, nh = self._normal_rect or (
+            wa[0] + 60, wa[1] + 40, max(980, wa[2] - 120), max(640, wa[3] - 80))
+        fx = (float(sx) - wa[0]) / max(1.0, float(wa[2]))
+        fx = min(max(fx, 0.02), 0.98)
+        x = int(float(sx) - fx * nw)
+        y = int(float(sy) - max(14.0, nh * 0.03))
+        self._maximized = False
+        self._set_rect(h, x, y, nw, nh)
+        self._apply_round()
+        return {"ok": True, "x": x, "y": y, "w": nw, "h": nh}
 
     def win_close(self):
+        if self.cfg.get("tray", True):
+            self._hide_to_tray()
+        else:
+            self._quit()
+
+    def _quit(self, icon=None, item=None):
+        self._allow_close = True
+        try:
+            if self._tray is not None:
+                self._tray.stop()
+        except Exception:
+            pass
         try:
             if self.window is not None:
                 self.window.destroy()
         except Exception:
             pass
 
-    def win_drag(self):
+    def _show_from_tray(self, icon=None, item=None):
+        try:
+            if self.window is not None:
+                self.window.show()
+                self.window.restore()
+            self._apply_round()
+        except Exception:
+            pass
+
+    def _hide_to_tray(self):
+        try:
+            self._ensure_tray()
+            if self.window is not None:
+                self.window.hide()
+        except Exception:
+            pass
+
+    def _tray_image(self):
+        try:
+            from PIL import Image
+            for p in (os.path.join(getattr(sys, "_MEIPASS", ""), "app.ico"),
+                      os.path.join(os.path.dirname(os.path.abspath(__file__)), "app.ico")):
+                if p and os.path.exists(p):
+                    return Image.open(p).convert("RGBA").resize((64, 64))
+        except Exception:
+            pass
+        try:
+            return _draw_app_icon(64)
+        except Exception:
+            return None
+
+    def _ensure_tray(self):
+        if self._tray is not None:
+            return
+        try:
+            import pystray
+        except Exception:
+            return
+        img = self._tray_image()
+        if img is None:
+            return
+        self._tray = pystray.Icon(
+            "jmcomic-downloader", img, TITLE,
+            pystray.Menu(
+                pystray.MenuItem("显示主界面", self._show_from_tray, default=True),
+                pystray.MenuItem("退出 JMComic", self._quit),
+            ))
+        try:
+            self._tray.run_detached()
+        except Exception:
+            self._tray = None
+
+    def _on_closing(self):
+        if self._allow_close:
+            return True
+        if self.cfg.get("tray", True):
+            self._hide_to_tray()
+            return False
+        return True
+
+    def win_drag(self, sx=0, sy=0, dx=0, dy=0):
+        """前端自绘拖动：首次调用记录起点（最大化时先还原），之后按屏幕位移移动窗口。"""
         import ctypes
         h = self._hwnd()
-        if h:
-            ctypes.windll.user32.ReleaseCapture()
-            ctypes.windll.user32.SendMessageW(h, 0xA1, 2, 0)
+        if not h:
+            return {"ok": False}
+        dx, dy = int(round(float(dx))), int(round(float(dy)))
+        d = getattr(self, "_drag", None)
+        if not d:
+            wa = self._work_area(dx, dy)
+            if self._maximized:
+                nx, ny, nw, nh = self._normal_rect or (
+                    wa[0] + 80, wa[1] + 60,
+                    max(980, int(wa[2] * 0.86)), max(620, int(wa[3] * 0.84)))
+                nw = min(nw, wa[2])
+                nh = min(nh, wa[3])
+                fx = min(max((dx - wa[0]) / max(1.0, float(wa[2])), 0.05), 0.95)
+                wx = int(dx - fx * nw)
+                wy = int(dy - 16)
+                wx = max(wa[0], min(wx, wa[0] + wa[2] - nw))
+                wy = max(wa[1], min(wy, wa[1] + wa[3] - nh))
+                self._maximized = False
+                self._normal_rect = None
+                self._drag = {"ax": wx, "ay": wy, "dx": dx, "dy": dy}
+                self._set_rect(h, wx, wy, nw, nh)
+                self._apply_round()
+                return {"ok": True, "restored": True}
+            x, y, w, ht = self._get_rect(h)
+            self._drag = {"ax": x, "ay": y, "dx": dx, "dy": dy}
+            return {"ok": True, "restored": False}
+        nx = d["ax"] + (dx - d["dx"])
+        ny = d["ay"] + (dy - d["dy"])
+        wa = self._work_area(dx, dy)
+        _, _, w, ht = self._get_rect(h)
+        ny = max(wa[1], ny)
+        nx = max(wa[0] - w + 120, min(nx, wa[0] + wa[2] - 120))
+        if not self._maximized:
+            ctypes.windll.user32.SetWindowPos(h, 0, int(nx), int(ny), 0, 0,
+                                              0x0001 | 0x0004 | 0x0010)
+        return {"ok": True, "x": nx, "y": ny}
+
+    def win_drag_end(self, dx=0, dy=0):
+        """拖动结束：窗口贴到工作区顶部则自动最大化（类似 Windows 贴边）。"""
+        self._drag = None
+        h = self._hwnd()
+        if not h:
+            return {"ok": False, "maximized": self._maximized}
+        if self._maximized:
+            return {"ok": True, "maximized": True}
+        x, y, w, ht = self._get_rect(h)
+        wa = self._work_area(x + w // 2, y + ht // 2)
+        if y <= wa[1] + 2:
+            return dict(self.win_toggle_max(), ok=True)
+        return {"ok": True, "maximized": self._maximized}
 
     def win_resize(self, edge):
         import ctypes
         h = self._hwnd()
         if not h:
             return
+        if self._maximized:
+            self.win_toggle_max()
+            return {"ok": True, "maximized": False}
+        self._maximized = False
+        self._normal_rect = None
         code = {"left": 10, "right": 11, "top": 12, "topleft": 13,
                 "topright": 14, "bottom": 15, "bottomleft": 16,
                 "bottomright": 17}.get(str(edge), 0)
@@ -389,19 +687,18 @@ class Bridge:
             if not h:
                 return
             u = ctypes.windll.user32
-            if u.IsZoomed(h):
-                u.SetWindowRgn(h, None, True)
-                return
-            dark = 1 if self.cfg.get("theme") == "dark" else 0
             dwm = ctypes.windll.dwmapi
+            pref = ctypes.c_int(1 if self._maximized else 2)
             # DWMWA_WINDOW_CORNER_PREFERENCE = 33, DWMWA_USE_IMMERSIVE_DARK_MODE = 20
-            pref = ctypes.c_int(2)
             rc = dwm.DwmSetWindowAttribute(h, 33, ctypes.byref(pref), ctypes.sizeof(pref))
-            dm = ctypes.c_int(dark)
+            dm = ctypes.c_int(1 if self.cfg.get("theme") == "dark" else 0)
             try:
                 dwm.DwmSetWindowAttribute(h, 20, ctypes.byref(dm), ctypes.sizeof(dm))
             except Exception:
                 pass
+            if u.IsZoomed(h) or self._maximized:
+                u.SetWindowRgn(h, None, True)
+                return
             if rc != 0:
                 rect = wintypes.RECT()
                 u.GetWindowRect(h, ctypes.byref(rect))
@@ -425,7 +722,7 @@ class Bridge:
                 suffix=self.cfg.get("suffix", ".png"),
                 image_threads=max(4, int(self.cfg.get("image_threads", 64))),
                 photo_threads=max(1, int(self.cfg.get("photo_threads", 8))))
-            option.login_with_option_auth(force=True)
+            login_resp = option.login_with_option_auth(force=True)
             client = option.new_jm_client()
             page, client = core.fetch_favorites_page(
                 option, client, 1, tries=4,
@@ -437,6 +734,8 @@ class Bridge:
             self._watch_cache = {}
             self._watch_client = None
             self._domain_checked = False
+            self._checkin_done = False
+            self.user_info = self._parse_user_info(login_resp)
             self.records = core.load_records()
             # 记住账号
             accounts = [a for a in self.cfg.get("accounts", []) if a.get("username") != user]
@@ -448,8 +747,12 @@ class Bridge:
             self.cfg["last_user"] = user
             core.save_config(self.cfg)
             cached = core.load_fav_cache(user) or []
+            self.fav_items = self._annotate(cached)
+            if self.cfg.get("auto_checkin", True):
+                threading.Thread(target=self._auto_checkin, daemon=True).start()
             return {"ok": True, "user": user, "total": page.total,
-                    "favorites": self._annotate(cached)}
+                    "favorites": self._annotate(cached),
+                    "user_info": self.user_info}
         except Exception as e:
             return {"ok": False, "error": "%s: %s" % (type(e).__name__, e)}
 
@@ -464,6 +767,12 @@ class Bridge:
         self._detail_cache = {}
         self._watch_cache = {}
         self._watch_client = None
+        self.user_info = {}
+        self.discover_items = []
+        self.watch_items = []
+        self.rank_items = []
+        self.msg_items = []
+        self._checkin_done = False
         return {"ok": True}
 
     def refresh_favorites(self):
@@ -513,13 +822,14 @@ class Bridge:
             if back:
                 self._log("本次未取到 %d 部，已用本机缓存补齐" % back)
             self.fav_raw = items
+            self.fav_items = self._annotate(items)
             core.save_fav_cache(self.user, items, len(items))
-            self._emit("favorites", {"items": self._annotate(items), "info": info,
+            self._emit("favorites", {"items": self.fav_items, "info": info,
                                      "total": total})
         except Exception as e:
             self._emit("fav_fail", {"error": "%s: %s" % (type(e).__name__, e)})
 
-    def search(self, kw, page=1):
+    def search(self, kw, page=1, time="a", category="0", order="mr"):
         kw = (kw or "").strip()
         if not self.option:
             return {"ok": False, "error": "请先登录"}
@@ -527,8 +837,17 @@ class Bridge:
             return {"ok": False, "error": "请输入关键词"}
         try:
             page = max(1, int(page or 1))
+            time = str(time or "a")
+            if time not in ("a", "t", "w", "m"):
+                time = "a"
+            category = str(category or "0")
+            if not re.match(r"^[A-Za-z0-9_]+$", category):
+                category = "0"
+            order = str(order or "mr")
+            if order not in ("mr", "mv", "tf", "mp", "new", "old", "md", "tr"):
+                order = "mr"
             cli = self.option.new_jm_client()
-            pg = cli.search_site(kw, page=page)
+            pg = cli.search_site(kw, page=page, order_by=order, time=time, category=category)
             fav_ids = {str(it.get("album_id") or it.get("aid")) for it in self.fav_items}
             items = []
             for aid, meta in pg.content:
@@ -537,7 +856,8 @@ class Bridge:
                 items.append(it)
             self.search_items = self._annotate(items)
             return {"ok": True, "kw": kw, "page": page, "items": self.search_items,
-                    "total": pg.total, "pages": max(1, int(pg.page_count or 1))}
+                    "total": pg.total, "pages": max(1, int(pg.page_count or 1)),
+                    "time": time, "category": category, "order": order}
         except Exception as e:
             return {"ok": False, "error": "%s: %s" % (type(e).__name__, e)}
 
@@ -576,13 +896,155 @@ class Bridge:
             for it in self.fav_items:
                 if it.get("aid") == aid:
                     it["is_fav"] = is_fav
-            for it in self.search_items:
-                if it.get("aid") == aid:
-                    it["is_fav"] = is_fav
+            for lst in (self.fav_items, self.search_items, self.discover_items,
+                        self.watch_items, self.rank_items):
+                for it in lst:
+                    if str(it.get("aid") or it.get("album_id")) == aid:
+                        it["is_fav"] = is_fav
             return {"ok": True, "aid": aid, "is_fav": is_fav,
                     "favorites": self._annotate(self.fav_raw)}
         except Exception as e:
             return {"ok": False, "error": "%s: %s" % (type(e).__name__, e)}
+
+    # ------------------------------------------------------------ 发现 / 观看记录 / 排行榜 / 留言 / 打卡
+    def _mark_fav(self, items):
+        fav = self._fav_ids()
+        for it in items:
+            if it.get("is_fav") is None:
+                it["is_fav"] = str(it.get("aid")) in fav
+            elif str(it.get("aid")) in fav:
+                it["is_fav"] = True
+            else:
+                it["is_fav"] = bool(it.get("is_fav"))
+        return items
+
+    def discover(self, page=1, time="a", category="0", order="mv"):
+        if not self.option:
+            return {"ok": False, "error": "请先登录"}
+        try:
+            page = max(1, int(page or 1))
+            time = str(time or "a")
+            if time not in ("a", "t", "w", "m"):
+                time = "a"
+            category = str(category or "0")
+            if not re.match(r"^[A-Za-z0-9_]+$", category):
+                category = "0"
+            order = str(order or "mv")
+            if order not in ("mr", "mv", "tf", "mp", "new", "old", "md", "tr"):
+                order = "mv"
+            cli = self.option.new_jm_client()
+            pg = cli.categories_filter(page, time, category, order)
+            items = [core.search_meta_to_album(aid, meta) for aid, meta in pg.content]
+            self.discover_items = self._annotate(self._mark_fav(items))
+            return {"ok": True, "page": page, "items": self.discover_items,
+                    "total": pg.total, "pages": max(1, int(pg.page_count or 1)),
+                    "time": time, "category": category, "order": order}
+        except Exception as e:
+            return {"ok": False, "error": "%s: %s" % (type(e).__name__, e)}
+
+    def watch_list(self, page=1):
+        if not self.option:
+            return {"ok": False, "error": "请先登录"}
+        try:
+            page = max(1, int(page or 1))
+            cli = self.option.new_jm_client()
+            pg = cli.watch_list(page)
+            items = [core.search_meta_to_album(aid, meta) for aid, meta in pg.content]
+            self.watch_items = self._annotate(self._mark_fav(items))
+            return {"ok": True, "page": page, "items": self.watch_items,
+                    "total": pg.total, "pages": max(1, int(pg.page_count or 1))}
+        except Exception as e:
+            return {"ok": False, "error": "%s: %s" % (type(e).__name__, e)}
+
+    def rankings(self, kind="week", page=1, category="0"):
+        if not self.option:
+            return {"ok": False, "error": "请先登录"}
+        try:
+            page = max(1, int(page or 1))
+            kind = str(kind or "week")
+            if kind not in ("day", "week", "month"):
+                kind = "week"
+            category = str(category or "0")
+            if not re.match(r"^[A-Za-z0-9_]+$", category):
+                category = "0"
+            cli = self.option.new_jm_client()
+            fn = {"day": cli.day_ranking, "week": cli.week_ranking,
+                  "month": cli.month_ranking}[kind]
+            pg = fn(page, category)
+            items = [core.search_meta_to_album(aid, meta) for aid, meta in pg.content]
+            self.rank_items = self._annotate(self._mark_fav(items))
+            return {"ok": True, "kind": kind, "page": page, "category": category,
+                    "items": self.rank_items, "total": pg.total,
+                    "pages": max(1, int(pg.page_count or 1))}
+        except Exception as e:
+            return {"ok": False, "error": "%s: %s" % (type(e).__name__, e)}
+
+    def messages(self, page=1):
+        if not self.option:
+            return {"ok": False, "error": "请先登录"}
+        try:
+            page = max(1, int(page or 1))
+            cli = self.option.new_jm_client()
+            resp = cli.req_api("/forum", params={"mode": "manhua", "page": page})
+            rd = getattr(resp, "res_data", None)
+            if not isinstance(rd, dict):
+                rd = {}
+            lst = rd.get("list") or []
+            items = []
+            for it in lst:
+                if not isinstance(it, dict):
+                    continue
+                content = re.sub(r"<[^>]+>", " ", str(it.get("content") or ""))
+                content = _html.unescape(content)
+                content = re.sub(r"\s+", " ", content).strip()
+                items.append({
+                    "cid": str(it.get("CID") or ""),
+                    "aid": str(it.get("AID") or ""),
+                    "user": str(it.get("username") or it.get("nickname") or ""),
+                    "time": str(it.get("addtime") or ""),
+                    "likes": it.get("likes") or 0,
+                    "album": str(it.get("name") or ""),
+                    "content": content[:400],
+                })
+            try:
+                total = int(rd.get("total") or len(items))
+            except Exception:
+                total = len(items)
+            self.msg_items = items
+            return {"ok": True, "page": page, "items": items, "total": total,
+                    "pages": max(1, (total + 9) // 10)}
+        except Exception as e:
+            return {"ok": False, "error": "%s: %s" % (type(e).__name__, e)}
+
+    def checkin(self, auto=False):
+        if not (self.option and self.client):
+            return {"ok": False, "error": "请先登录"}
+        if self._checkin_busy:
+            return {"ok": False, "error": "正在打卡，请稍候"}
+        self._checkin_busy = True
+        try:
+            cli = self.option.new_jm_client()
+            r = cli.daily_checkin()
+            code = int(getattr(r, "code", 0) or 0)
+            msg = str(getattr(r, "msg", "") or "").strip()
+            already = (code == 1)
+            self._checkin_done = True
+            self._refresh_user_info()
+            text = ("今日已打卡" if already else "打卡成功") + ((" · " + msg) if msg else "")
+            return {"ok": True, "already": already, "rewards": msg, "msg": text,
+                    "auto": bool(auto), "user_info": self.user_info}
+        except Exception as e:
+            return {"ok": False, "error": "%s: %s" % (type(e).__name__, e)}
+        finally:
+            self._checkin_busy = False
+
+    def _auto_checkin(self):
+        try:
+            r = self.checkin(auto=True)
+            r["auto"] = True
+            self._emit("checkin", r)
+        except Exception:
+            pass
 
     # ------------------------------------------------------------ 封面 / 详情
     def cover(self, aid):
@@ -1160,10 +1622,14 @@ def main():
     import webview
     bridge = Bridge()
     window = webview.create_window(
-        TITLE, url=os.path.join(ui_dir(), "index.html"),
+        TITLE, url=os.path.join(ui_dir(), "index.html") + "?v=" + APP_VERSION,
         width=1180, height=760, min_size=(980, 640), frameless=True,
         background_color="#f6f6f7", js_api=bridge, text_select=False)
     bridge.window = window
+    try:
+        window.events.closing += bridge._on_closing
+    except Exception:
+        pass
 
     def on_shown():
         time.sleep(0.4)
@@ -1174,7 +1640,7 @@ def main():
         window.events.resized += lambda *_: bridge._apply_round()
     except Exception:
         pass
-    webview.start(gui="edgechromium", debug=False, private_mode=False)
+    webview.start(gui="edgechromium", debug=False, private_mode=True)
 
 
 if __name__ == "__main__":

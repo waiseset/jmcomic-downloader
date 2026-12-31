@@ -496,3 +496,88 @@ svg.ico { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-wi
 
 /* 选中态文字可选中，方便复制标题/ID */
 .title, .meta-v, .desc, .detail-title { user-select: text; }
+
+
+/* ============================================================
+   v1.5.0 新增：发现/记录页、搜索筛选、账号信息、打卡、确认弹窗
+   ============================================================ */
+/* 按钮禁用时保持普通文字颜色 */
+.btn:disabled { opacity: .78; cursor: default; }
+.btn.primary:disabled { color: var(--sel-fg); }
+/* 已下载标志用普通颜色 */
+.list-row .state.done { color: var(--text); }
+.badge.ok { background: var(--card-2); color: var(--text); border: 1px solid var(--border); }
+
+/* 下载记录窗口：更宽、滚动条常显 */
+.sheet.wide { width: min(1040px, 94vw); }
+.rec-wrap { max-height: 56vh; overflow: auto; scrollbar-gutter: stable both-edges; }
+.rec-wrap::-webkit-scrollbar { width: 10px; height: 10px; }
+.rec-wrap::-webkit-scrollbar-track { background: var(--card-2); }
+.rec-wrap::-webkit-scrollbar-thumb { background: var(--border-strong); border-radius: 8px;
+  border: 2px solid var(--card-2); }
+.rec-table { min-width: 900px; }
+.rec-table td.ttl { max-width: 420px; }
+.rec-table td.dir { max-width: 320px; }
+
+/* 侧栏账户信息 */
+.account { flex-direction: column; align-items: stretch; gap: 7px; padding: 10px 8px 6px; }
+.acc-top { display: flex; align-items: center; gap: 8px; }
+.acc-info { display: flex; flex-direction: column; gap: 2px; font-size: 11px; color: var(--muted);
+  line-height: 1.5; }
+.acc-info b { color: var(--text); font-weight: 600; }
+.acc-exp { margin-left: 6px; color: var(--faint); }
+.acc-sp { flex: 1; }
+#checkinBtn { height: 28px; font-size: 12px; justify-content: center; margin-top: 2px; }
+#checkinBtn:disabled { opacity: .55; }
+
+/* 顶栏搜索筛选 */
+.tb-filter { width: 32px; height: 32px; border-radius: 9px; flex: none; }
+.pop { position: absolute; top: 46px; left: 50%; transform: translateX(-50%); width: 320px; z-index: 70;
+  background: var(--card); border: 1px solid var(--border); border-radius: 14px; padding: 12px 14px 10px;
+  box-shadow: 0 14px 40px rgba(15, 17, 20, .16); }
+:root[data-theme="dark"] .pop { box-shadow: 0 16px 46px rgba(0, 0, 0, .55); }
+.pop-title { font-size: 12.5px; font-weight: 700; margin-bottom: 2px; }
+.pop .f-select { width: 100%; min-width: 0; }
+.pop .f-label { margin: 9px 0 4px; }
+.pop-foot { display: flex; justify-content: flex-end; gap: 8px; margin-top: 12px; }
+
+/* 发现筛选 */
+#discFilters { display: flex; gap: 8px; align-items: center; }
+#discFilters .pill-select { width: 104px; }
+
+/* 留言记录 */
+.msg-list { display: flex; flex-direction: column; gap: 10px; padding: 4px 6px 16px 2px; }
+.msg-item { background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 10px 12px; }
+.msg-head { display: flex; align-items: center; gap: 8px; font-size: 12px; }
+.msg-user { font-weight: 600; color: var(--text); }
+.msg-time { color: var(--faint); font-size: 11px; }
+.msg-likes { color: var(--muted); font-size: 11px; margin-left: auto; }
+.msg-album { margin-top: 6px; font-size: 12px; color: var(--blue); cursor: pointer; }
+.msg-body { margin-top: 5px; font-size: 12.5px; color: var(--text); line-height: 1.6; word-break: break-word; }
+
+/* 排行榜切换 */
+.rank-tabs { display: inline-flex; gap: 6px; margin-right: 4px; }
+.rank-tabs .btn.on { background: var(--sel); color: var(--sel-fg); border-color: transparent; }
+
+/* 登录时隐藏标题栏搜索框 */
+body.logged-out .tb-center { visibility: hidden; }
+
+/* 确认弹窗 */
+.confirm-body { padding: 18px 22px 6px; font-size: 13px; line-height: 1.7; }
+.confirm-body .sub { margin-top: 4px; font-size: 12px; }
+
+/* 品牌图标（白底黑图案） */
+.brand .mark { width: 24px; height: 24px; background: transparent; padding: 0; border-radius: 0;
+  display: inline-flex; align-items: center; justify-content: center; flex: none; }
+.brand .mark svg { width: 24px; height: 24px; display: block; }
+.brand .mark i { display: none; }
+
+/* 最大化/还原按钮 */
+.winbtn.restore .w-max::before { inset: 2px 0 0 2px; }
+.winbtn.restore .w-max::after { content: ""; position: absolute; inset: 0 2px 2px 0;
+  border: 1.2px solid currentColor; border-radius: 2px; }
+
+/* v1.5.0：登录页不显示顶栏搜索框 */
+body.logged-out #searchbox { display: none !important; }
+.acc-bar { height: 4px; border-radius: 2px; background: var(--line); overflow: hidden; margin: 3px 0 1px; }
+.acc-bar i { display: block; height: 100%; width: 0; border-radius: 2px; background: var(--accent); transition: width .25s; }

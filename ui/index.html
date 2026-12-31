@@ -25,15 +25,21 @@
   <symbol id="i-moon" viewBox="0 0 24 24"><path d="M20 14.2A8.2 8.2 0 019.8 4a8.5 8.5 0 1010.2 10.2z"/></symbol>
   <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2.5v2.2M12 19.3v2.2M2.5 12h2.2M19.3 12h2.2M5.2 5.2l1.6 1.6M17.2 17.2l1.6 1.6M18.8 5.2l-1.6 1.6M6.8 17.2l-1.6 1.6"/></symbol>
   <symbol id="i-back" viewBox="0 0 24 24"><path d="M14.5 5.5L8 12l6.5 6.5"/></symbol>
+  <symbol id="i-filter" viewBox="0 0 24 24"><path d="M4 6h16M7 12h10M10 18h4"/></symbol>
+  <symbol id="i-compass" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M15.2 8.8l-2 4.4-4.4 2 2-4.4z"/></symbol>
+  <symbol id="i-history" viewBox="0 0 24 24"><path d="M4.5 12a7.5 7.5 0 107.5-7.5A7.4 7.4 0 006.2 7"/><path d="M4.5 4v3.4h3.4M12 8v4.2l2.8 1.6"/></symbol>
+  <symbol id="i-trophy" viewBox="0 0 24 24"><path d="M8 4.5h8v5a4 4 0 01-8 0z"/><path d="M8 6H5.5v1.5A3 3 0 008 10M16 6h2.5v1.5A3 3 0 0116 10M12 13.5V17M9 19.5h6"/></symbol>
+  <symbol id="i-msg" viewBox="0 0 24 24"><path d="M4.5 5.5h15v10.5h-8l-4.5 3.6V16H4.5z"/><path d="M8.5 9.5h7M8.5 12.5h4.5"/></symbol>
+  <symbol id="i-cal" viewBox="0 0 24 24"><rect x="4" y="5.5" width="16" height="14" rx="2"/><path d="M4 10h16M8 3.5v3M16 3.5v3M9 14l2 2 4-4"/></symbol>
 </svg>
 
 <div id="frame">
   <!-- ───────────── 标题栏 ───────────── -->
   <header id="titlebar">
     <div class="brand">
-      <span class="mark"><i></i><i></i><i></i><i></i></span>
+      <span class="mark"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="1.5" y="1.5" width="21" height="21" rx="5.2" fill="#fff" stroke="#18181a" stroke-opacity=".18"/><rect x="4.8" y="4.9" width="14.4" height="3.9" rx="1.6" fill="#18181a"/><rect x="4.8" y="10.3" width="14.4" height="3.9" rx="1.6" fill="#18181a" opacity=".82"/><rect x="4.8" y="15.7" width="9.6" height="2.6" rx="1.3" fill="#18181a" opacity=".62"/><text x="13.1" y="20.5" font-size="4.9" font-weight="700" font-family="Arial,Helvetica,sans-serif" fill="#18181a">JM</text></svg></span>
       <span class="brand-name">JMComic</span>
-      <span class="ver" id="verText">v1.4.1</span>
+      <span class="ver" id="verText">v1.5.0</span>
     </div>
     <div class="tb-center">
       <div class="searchbox" id="searchbox">
@@ -42,6 +48,7 @@
                placeholder="搜索名称或描述（回车搜全网）">
         <button id="searchClear" class="s-clear hidden" title="清空">×</button>
       </div>
+      <button id="searchFilterBtn" class="icon-btn tb-filter" title="搜索筛选"><svg class="ico"><use href="#i-filter"/></svg></button>
     </div>
     <div class="tb-right">
       <button id="themeBtn" class="icon-btn" title="切换深浅色">
@@ -55,10 +62,35 @@
     </div>
   </header>
 
+  <!-- 搜索筛选面板 -->
+  <div id="searchPanel" class="pop hidden">
+    <div class="pop-title">搜索筛选</div>
+    <label class="f-label">时间</label>
+    <select id="searchTime" class="f-select">
+      <option value="a">全部时间</option><option value="t">今日</option><option value="w">本周</option><option value="m">本月</option>
+    </select>
+    <label class="f-label">分类</label>
+    <select id="searchCat" class="f-select">
+      <option value="0">全部分类</option><option value="doujin">同人</option><option value="short">短篇</option><option value="single">单本</option><option value="another">其他</option>
+    </select>
+    <label class="f-label">排序</label>
+    <select id="searchOrder" class="f-select">
+      <option value="mr">最新</option><option value="mv">最多浏览</option><option value="tf">最多喜欢</option><option value="mp">最新图片</option><option value="tr">综合评分</option><option value="md">最多评论</option>
+    </select>
+    <div class="pop-foot">
+      <button class="btn small ghost" id="searchReset">重置</button>
+      <button class="btn small primary" id="searchApply">应用并搜索</button>
+    </div>
+  </div>
+
   <!-- ───────────── 主体 ───────────── -->
   <div id="workspace">
     <aside id="sidebar">
       <nav id="nav">
+        <button class="nav-item" data-nav="discover">
+          <svg class="ico"><use href="#i-compass"/></svg>
+          <span class="nav-label">发现</span><span class="nav-count" id="cntDisc"></span>
+        </button>
         <button class="nav-item" data-nav="all">
           <svg class="ico"><use href="#i-grid"/></svg>
           <span class="nav-label">全部收藏</span><span class="nav-count" id="cntAll">0</span>
@@ -73,15 +105,27 @@
         </button>
       </nav>
 
-      <div class="side-title">分类</div>
+      <div class="side-title" id="catTitle">分类</div>
       <div id="catList" class="cat-list"></div>
+
+      <div class="side-title">我的</div>
+      <nav id="nav2">
+        <button class="nav-item" data-nav="watch">
+          <svg class="ico"><use href="#i-history"/></svg>
+          <span class="nav-label">观看记录</span>
+        </button>
+        <button class="nav-item" data-nav="rank">
+          <svg class="ico"><use href="#i-trophy"/></svg>
+          <span class="nav-label">排行榜</span>
+        </button>
+        <button class="nav-item" data-nav="msgs">
+          <svg class="ico"><use href="#i-msg"/></svg>
+          <span class="nav-label">留言记录</span>
+        </button>
+      </nav>
 
       <div class="grow"></div>
       <div class="side-foot">
-        <button class="nav-item" id="openSearch">
-          <svg class="ico"><use href="#i-search"/></svg>
-          <span class="nav-label">全网搜索</span>
-        </button>
         <button class="nav-item" id="openRecords">
           <svg class="ico"><use href="#i-rec"/></svg>
           <span class="nav-label">下载记录</span>
@@ -92,9 +136,17 @@
         </button>
       </div>
       <div class="account">
-        <span class="dot"></span>
-        <span id="accountName" class="acc-name">未登录</span>
-        <button id="logoutBtn" class="acc-btn" title="切换账号">⇄</button>
+        <div class="acc-top">
+          <span class="dot"></span>
+          <span id="accountName" class="acc-name">未登录</span>
+          <button id="logoutBtn" class="acc-btn" title="切换账号">⇄</button>
+        </div>
+        <div class="acc-info">
+          <div><span>LV <b id="accLevel">-</b></span><span class="acc-exp" id="accExp"></span></div>
+          <div class="acc-bar"><i id="accBar"></i></div>
+          <div><span>J Coins <b id="accCoins">-</b></span><span class="acc-sp"></span><span>可收藏 <b id="accFavs">-/-</b></span></div>
+        </div>
+        <button class="btn small block" id="checkinBtn" title="每日签到领取 J Coins"><svg class="ico"><use href="#i-cal"/></svg>每日打卡</button>
       </div>
     </aside>
 
@@ -121,6 +173,17 @@
           <option value="title">标题</option>
           <option value="author">作者</option>
         </select>
+        <div id="discFilters" class="hidden">
+          <select id="discTime" class="pill-select" title="时间">
+            <option value="a">全部时间</option><option value="t">今日</option><option value="w" selected>本周</option><option value="m">本月</option>
+          </select>
+          <select id="discCat" class="pill-select" title="分类">
+            <option value="0">全部分类</option><option value="doujin">同人</option><option value="short">短篇</option><option value="single">单本</option><option value="another">其他</option>
+          </select>
+          <select id="discOrder" class="pill-select" title="排序">
+            <option value="mv" selected>最多浏览</option><option value="tf">最多喜欢</option><option value="mr">最新</option><option value="mp">最新图片</option><option value="tr">综合评分</option><option value="md">最多评论</option>
+          </select>
+        </div>
         <label class="check"><input type="checkbox" id="onlyNew"><span>只看未下载</span></label>
         <div class="grow"></div>
         <button class="btn hidden" id="backFav"><svg class="ico"><use href="#i-back"/></svg>返回收藏</button>
@@ -136,6 +199,7 @@
       <div id="content">
         <div id="grid" class="grid"></div>
         <div id="list" class="list hidden"></div>
+        <div id="msgs" class="msg-list hidden"></div>
         <div id="empty" class="empty hidden"></div>
         <div id="loading" class="loading hidden"><span class="spinner"></span><span id="loadingText">正在加载…</span></div>
       </div>
@@ -244,6 +308,8 @@
               <option value="">原格式（不转码）</option>
             </select>
             <label class="check f-check"><input type="checkbox" id="setSkip"><span>跳过已下载的漫画（目录里已有图片就跳过）</span></label>
+            <label class="check f-check"><input type="checkbox" id="setAutoCheckin"><span>登录后自动打卡</span></label>
+            <label class="check f-check"><input type="checkbox" id="setTray"><span>关闭窗口时最小化到系统托盘（托盘图标可恢复/退出）</span></label>
           </section>
           <section data-page="download" class="hidden">
             <h3>下载</h3>
@@ -294,6 +360,26 @@
     </div>
   </div>
 
+  <!-- 确认切换账号 -->
+  <div id="modalConfirm" class="modal hidden">
+    <div class="sheet" style="width: 420px">
+      <header class="sheet-head">
+        <h2>确认切换账号</h2>
+        <div class="grow"></div>
+        <button class="icon-btn" data-close="modalConfirm"><svg class="ico"><use href="#i-close"/></svg></button>
+      </header>
+      <div class="confirm-body">
+        <p>确认退出当前账号并切换到其他账号？</p>
+        <p class="sub">当前账号：<b id="confirmAcc"></b></p>
+      </div>
+      <footer class="sheet-foot">
+        <div class="grow"></div>
+        <button class="btn" data-close="modalConfirm">取消</button>
+        <button class="btn primary" id="confirmSwitch">确认切换</button>
+      </footer>
+    </div>
+  </div>
+
   <!-- 登录 -->
   <div id="login" class="login">
     <button id="loginTheme" class="icon-btn login-theme" title="切换深浅色">
@@ -301,7 +387,7 @@
     </button>
     <div class="login-card">
       <div class="brand big">
-        <span class="mark"><i></i><i></i><i></i><i></i></span>
+        <span class="mark"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="1.5" y="1.5" width="21" height="21" rx="5.2" fill="#fff" stroke="#18181a" stroke-opacity=".18"/><rect x="4.8" y="4.9" width="14.4" height="3.9" rx="1.6" fill="#18181a"/><rect x="4.8" y="10.3" width="14.4" height="3.9" rx="1.6" fill="#18181a" opacity=".82"/><rect x="4.8" y="15.7" width="9.6" height="2.6" rx="1.3" fill="#18181a" opacity=".62"/><text x="13.1" y="20.5" font-size="4.9" font-weight="700" font-family="Arial,Helvetica,sans-serif" fill="#18181a">JM</text></svg></span>
         <span class="brand-name">JMComic</span>
       </div>
       <h1>欢迎回来</h1>
@@ -320,7 +406,7 @@
       <button id="loginBtn" class="btn primary block">登 录</button>
       <div id="loginMsg" class="msg"></div>
     </div>
-    <div class="login-foot">账号资料只保存在本机 · 数据来自你登录的 JM 账号 · <span id="loginVer">v1.4.1</span></div>
+    <div class="login-foot">账号资料只保存在本机 · 数据来自你登录的 JM 账号 · <span id="loginVer">v1.5.0</span></div>
   </div>
 
   <div id="toast" class="toast"></div>

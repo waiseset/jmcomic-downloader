@@ -43,21 +43,30 @@ def api(method, path, data=None, headers=None, raw=False):
         return json.loads(payload) if not raw else payload
 
 
-notes = (
-    f"## JMComic 收藏下载器 v{VERSION}\n\n"
-    "性能优化版，修复 v1.4.0 卡顿与「未响应」：\n\n"
-    "- 事件合批：工作线程不再直接调 `evaluate_js`，收藏/下载进度 70ms 合并一次\n"
-    "- 封面缩略图 ≤320px，内存 + 磁盘双缓存，传输体积约降 10 倍\n"
-    "- 宫格 / 列表分批渲染（每帧 120 / 300 条）\n"
-    "- 勾选与收藏状态只做增量 DOM 更新；搜索输入防抖 160ms\n"
-    "- 修复打包版启动时 pywebview 递归遍历 `Bridge` 导致的界面无响应（`Bridge.__dir__` 只暴露公开方法）\n\n"
-    "实测（515 部收藏）：整表重建约 170ms，勾选 100 次约 23ms，键入防抖后渲染约 320ms。\n"
-)
-
+NOTES = {
+    "1.5.0": (
+        "## JMComic 收藏下载器 v1.5.0\n\n"
+        "功能大版本：\n\n"
+        "- **发现页**（侧边栏最上）：热门漫画，支持 时间 / 分类 / 排序筛选与分页\n"
+        "- **搜索筛选**：搜索框右侧按钮，可设 时间 / 分类 / 排序；支持 `+词` 必含 / `-词` 排除\n"
+        "- **我的**：观看记录、排行榜（周榜 / 日榜 / 月榜）、留言记录（全站最新留言）\n"
+        "- **每日打卡**：一键签到 + 设置里「登录后自动打卡」开关\n"
+        "- **账号信息**：左下角显示 LV、经验条与百分比、J Coins、可收藏数（现有 / 上限）\n"
+        "- **系统托盘**：关窗默认最小化到托盘（可设置关闭），托盘图标可恢复 / 退出\n"
+        "- **切换账号二次确认**：防止误触\n"
+        "- **修复**：全屏 / 最大化后任务栏可见、拖动还原尺寸正确、双击最大化正常；登录页隐藏搜索框\n"
+        "- 新图标：原 JM 图标样式改为白底黑图案\n"
+    ),
+    "1.4.1": (
+        "## JMComic 收藏下载器 v1.4.1\n\n"
+        "性能优化版，修复 v1.4.0 卡顿与「未响应」：事件合批、封面缩略图缓存、分批渲染、增量更新、Bridge.__dir__ 修复。\n"
+    ),
+}
+notes = NOTES.get(VERSION, f"## JMComic 收藏下载器 v{VERSION}\n")
 try:
     rel = api("POST", f"/repos/{REPO}/releases", {
         "tag_name": f"v{VERSION}",
-        "name": f"v{VERSION} — 性能优化版",
+        "name": f"v{VERSION}",
         "body": notes,
         "draft": False,
         "prerelease": False,

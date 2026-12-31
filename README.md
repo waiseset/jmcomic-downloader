@@ -4,6 +4,8 @@
 
 无命令行、无浏览器插件，双击 exe 就能用；账号密码只保存在本机 `config.json`（密码做混淆后落盘），不上传任何服务器。
 
+> **v1.5.1**：修复下载报错（jmcomic 升级后图片保存路径失效导致下载失败）；登录提示与「已下载」徽标改为中性色（仅错误提示为红）；顶部标题栏整条可拖动（搜索框空白处也能拖）。
+>
 > **v1.5.0**：功能大版本。新增 **发现页**（热门漫画 + 时间/分类/排序筛选）、**搜索筛选**（搜索框右侧按钮：时间 / 分类 / 排序）、**观看记录 / 排行榜（周·日·月）/ 留言记录** 三个「我的」页面、**每日打卡与自动打卡**、**系统托盘**（关窗最小化托盘）、左下角 **LV / 经验条 / J Coins / 可收藏数**、切换账号**二次确认**；全屏/最大化修复（任务栏可见、拖动还原尺寸）、登录页隐藏搜索框、新图标（白底黑图案）。界面为 HTML/CSS/JS + WebView2（柔光 / 石墨 / 苔绿 三套主题），后端沿用 Python。需要系统带 WebView2 Runtime（Win11 自带，Win10 一般随 Edge 已装）。
 
 > v1.4.1：性能优化版。事件合批推送、封面 ≤320px 缩略图 + 缓存、宫格/列表分批渲染、勾选与收藏增量更新、搜索防抖；修复卡顿与「未响应」。
@@ -14,7 +16,7 @@
 
 ## 下载
 
-- 最新版：[Releases](https://github.com/waiseset/jmcomic-downloader/releases/latest) 里的 `JMComicDownloader_v1.5.0.zip`（exe + 使用说明 + 截图）
+- 最新版：[Releases](https://github.com/waiseset/jmcomic-downloader/releases/latest) 里的 `JMComicDownloader_v1.5.1.zip`（exe + 使用说明 + 截图）
 - 只要程序本体：同页面的 `JMComicDownloader.exe`，单文件免安装
 - Windows 10/11，无需 Python 环境
 

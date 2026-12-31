@@ -1168,13 +1168,15 @@ async function doLogin() {
   const u = ($('#loginUser').value || '').trim();
   const p = $('#loginPwd').value || '';
   const remember = $('#loginRemember').checked;
-  if (!u || !p) { $('#loginMsg').textContent = '请填写账号和密码'; return; }
+  if (!u || !p) { $('#loginMsg').className = 'msg err'; $('#loginMsg').textContent = '请填写账号和密码'; return; }
+  $('#loginMsg').className = 'msg';
   $('#loginMsg').textContent = '正在登录…';
   $('#loginBtn').disabled = true;
   let r;
   try { r = await api().login(u, p, remember); } catch (e) { r = { ok: false, error: String(e) }; }
   $('#loginBtn').disabled = false;
-  if (!r || !r.ok) { $('#loginMsg').textContent = (r && r.error) || '登录失败'; return; }
+  if (!r || !r.ok) { $('#loginMsg').className = 'msg err'; $('#loginMsg').textContent = (r && r.error) || '登录失败'; return; }
+  $('#loginMsg').className = 'msg';
   $('#loginMsg').textContent = '';
   S.user = r.user;
   S.userInfo = r.user_info || {};
@@ -1235,7 +1237,7 @@ function bindUI() {
   let drag = null;
   tb.addEventListener('mousedown', (e) => {
     if (e.button !== 0) return;
-    if (e.target.closest('button, input, select, .searchbox, .pop, .winbtns')) return;
+    if (e.target.closest('button, input, select, textarea, .pop, .winbtns')) return;
     if (e.detail === 2) { api().win_toggle_max().then((r) => applyMaxIcon(r && r.maximized)); return; }
     drag = { sx: Math.round(e.screenX * (window.devicePixelRatio || 1)), sy: Math.round(e.screenY * (window.devicePixelRatio || 1)), moved: 0 };
   });
@@ -1699,8 +1701,8 @@ async function boot() {
   S.records = b.records || [];
   S.recordIds = new Set(S.records.map((x) => String(x.id)));
   setTheme(S.theme, false);
-  $('#verText').textContent = 'v' + (b.version || '1.5.0');
-  $('#loginVer').textContent = 'v' + (b.version || '1.5.0');
+  $('#verText').textContent = 'v' + (b.version || '1.5.1');
+  $('#loginVer').textContent = 'v' + (b.version || '1.5.1');
   syncAccounts();
   bindUI();
   if (b.last_user) {

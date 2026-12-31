@@ -904,6 +904,7 @@ def make_counting_downloader(on_image):
                 return
 
             decode_image = self.option.decide_download_image_decode(image)
+            scramble_id = int(image.scramble_id) if image.scramble_id else None
             await CountingDownloader._ensure_domains_healthy(image.download_url)
             CountingDownloader._rotate_domain()
             sem = CountingDownloader.global_sem
@@ -915,26 +916,11 @@ def make_counting_downloader(on_image):
                 else:
                     self.raise_if_cancelled()
                     img_resp = await self.client.get_jm_image(image.download_url)
-            img_bytes = img_resp.content
+            img_resp.require_success()
 
-            # 下载信号量已释放，解码/编码在解码线程池里并行进行
-            if decode_image and image.scramble_id:
-                await self._run_in_decode_pool(
-                    self._decode_and_save,
-                    img_bytes,
-                    int(image.scramble_id),
-                    int(image.aid),
-                    image.img_file_name,
-                    img_save_path,
-                )
-            else:
-                img_url = image.download_url
-                qi = img_url.find("?")
-                if qi != -1:
-                    img_url = img_url[:qi]
-                need_convert = suffix_not_equal(img_url, img_save_path)
-                await self._run_in_decode_pool(
-                    self._save_raw, img_bytes, img_save_path, need_convert)
+            # 下载信号量已释放，解密 / 转 PNG 编码放进解码线程池并行（jmcomic 2.7.19 起统一走 transfer_to）
+            await self._run_in_decode_pool(
+                img_resp.transfer_to, img_save_path, scramble_id, decode_image, image.download_url)
 
             await self.after_image(image, img_save_path)
 
@@ -962,6 +948,18 @@ async def _download_all(user, pwd, out_dir, targets, cfg, queue_, stop_event, st
     下载先落到 <输出>/.jm_staging/<相册ID>/<章节>/，整部下完后由 finalize_album_dir
     整理成「漫画名/图片」或「漫画名/第N话/图片」，并写入下载记录。
     """
+    # targets 兼容 ["12345", ...] 与 [("12345", "标题"), ...] 两种形式
+    _fixed = []
+    for _t in (targets or []):
+        if isinstance(_t, (list, tuple)):
+            _aid = str(_t[0]) if _t else ""
+            _title = _t[1] if len(_t) > 1 and _t[1] is not None else ""
+        else:
+            _aid, _title = str(_t), ""
+        if _aid:
+            _fixed.append((_aid, str(_title)))
+    targets = _fixed
+
     album_workers = max(1, int(cfg.get("album_workers", 4)))
     per_album_images = max(4, int(cfg.get("image_threads", 64)))
     photo_threads = max(1, int(cfg.get("photo_threads", 8)))

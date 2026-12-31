@@ -18,7 +18,7 @@ import traceback
 
 import jm_gui as core
 
-APP_VERSION = "1.5.0"
+APP_VERSION = "1.5.1"
 TITLE = "JMComic 收藏下载器"
 
 VERSION = APP_VERSION
@@ -1611,7 +1611,49 @@ def ui_dir():
     return os.path.join(base, "ui")
 
 
+def _selftest_download():
+    """无界面自检：登录 + 下载指定相册到 selftest_out，结果写 selftest_dl.log。"""
+    log = os.path.join(os.path.dirname(os.path.abspath(sys.executable if getattr(sys, "frozen", False) else __file__)), "selftest_dl.log")
+
+    def w(msg):
+        try:
+            with io.open(log, "a", encoding="utf-8") as f:
+                f.write("%s %s\n" % (time.strftime("%H:%M:%S"), msg))
+        except Exception:
+            pass
+
+    try:
+        b = Bridge()
+        user = os.environ.get("JM_USER") or str(b.cfg.get("last_user") or "")
+        acc = b.pick_account(user) if user else {}
+        pwd = os.environ.get("JM_PWD") or (acc or {}).get("password") or ""
+        out = os.environ.get("JM_SELFTEST_OUT") or os.path.join(os.path.dirname(log), "selftest_out")
+        aid = os.environ.get("JM_SELFTEST_AID") or "132315"
+        q = queue.Queue()
+        stop = threading.Event()
+        core.run_download_batch(user, pwd, out,
+                                [aid],
+                                {"image_threads": 48, "photo_threads": 4, "album_workers": 2,
+                                 "suffix": ".png", "skip_exist": False}, q, stop)
+        done = None
+        while True:
+            try:
+                kind, payload = q.get_nowait()
+            except queue.Empty:
+                break
+            if kind == "dl_done":
+                done = payload
+            elif kind == "log" and ("异常" in str(payload)):
+                w("LOG " + str(payload)[:1500])
+        w("DONE %r user=%s aid=%s" % (done, user, aid))
+    except Exception:
+        w("ERR " + traceback.format_exc())
+
+
 def main():
+    if "--selftest-download" in sys.argv:
+        _selftest_download()
+        return
     # pywebview 6.x 在 WinForms 下会反复把内部异常打到 stderr（无害但刷屏/拖慢消息循环）
     import logging
     try:

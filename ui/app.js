@@ -1610,6 +1610,7 @@ window.__pyEvent = function (name, d) {
       } else {
         setStatus(`收藏加载完成，共 ${S.favorites.length} 部`);
       }
+      if (d.hint) { toast(d.hint); setStatus(d.hint); }
       return;
     }
     if (name === 'fav_fail') {
@@ -1701,8 +1702,8 @@ async function boot() {
   S.records = b.records || [];
   S.recordIds = new Set(S.records.map((x) => String(x.id)));
   setTheme(S.theme, false);
-  $('#verText').textContent = 'v' + (b.version || '1.5.1');
-  $('#loginVer').textContent = 'v' + (b.version || '1.5.1');
+  $('#verText').textContent = 'v' + (b.version || '1.5.2');
+  $('#loginVer').textContent = 'v' + (b.version || '1.5.2');
   syncAccounts();
   bindUI();
   if (b.last_user) {

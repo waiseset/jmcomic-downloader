@@ -656,10 +656,18 @@ def save_fav_cache(user, items, total):
 # ------------------------------------------------------------------ JmOption
 
 def merge_favorites(old, new_items):
-    """把旧缓存里「这次没取到」的条目补到末尾，避免因为接口抖动整块消失。"""
+    """把旧缓存里「这次没取到」的条目补回来，避免因为接口抖动整块消失。
+
+    JM 的收藏列表接口有服务端缓存：刚收藏的条目可能十几分钟都拿不到（profile 数量已变、
+    列表 total 还是旧的）。本机在 App 里收藏的条目带 fav_ts，合并时放回最前面，
+    其余缺失项仍补到末尾。
+    """
     have = {it.get("album_id") for it in new_items}
     back = [it for it in (old or []) if it.get("album_id") and it["album_id"] not in have]
-    return list(new_items) + back, len(back)
+    front = sorted([it for it in back if it.get("fav_ts")],
+                   key=lambda x: float(x.get("fav_ts") or 0), reverse=True)
+    tail = [it for it in back if not it.get("fav_ts")]
+    return front + list(new_items) + tail, len(back)
 
 
 def gather_favorites(fetch, first_page, total, total_pages, workers=4, log=None,
@@ -754,6 +762,23 @@ def build_option(user, pwd, out_dir, suffix=".png", image_threads=64, photo_thre
     })
 
 
+def favorite_folder_fresh(client, page_no=1, order_by="mr"):
+    """取收藏页（带缓存穿透参数 _t）。
+
+    JM 的 /favorite 接口存在「用户收藏列表缓存」：在别的客户端（网页/APP）里新加的收藏
+    可能十几分钟都不出现在列表里（profile.album_favorites 已经是新数字，列表 total 还是旧数字）。
+    实测任意一次写操作（收藏/取消）会让该缓存立刻重建。读接口带上毫秒时间戳 _t 可绕过按 URL
+    缓存的镜像 CDN；若镜像不认 _t，仍会自动回退到 jmcomic 自带的 favorite_folder。
+    """
+    try:
+        resp = client.req_api(client.API_FAVORITE, params={
+            "page": page_no, "folder_id": "0", "o": order_by,
+            "_t": int(time.time() * 1000)})
+        return jmcomic.JmPageTool.parse_api_to_favorite_page(resp.model_data, page_no)
+    except Exception:
+        return client.favorite_folder(page=page_no, order_by=order_by)
+
+
 def fetch_favorites_page(option, client, page_no, tries=6, log=None, relogin_lock=None):
     """拉取收藏某一页，失败自动重试并重新登录；返回 (page, client)。
 
@@ -764,7 +789,7 @@ def fetch_favorites_page(option, client, page_no, tries=6, log=None, relogin_loc
     last = None
     for attempt in range(1, tries + 1):
         try:
-            return client.favorite_folder(page=page_no, order_by="mr"), client
+            return favorite_folder_fresh(client, page_no), client
         except Exception as e:
             last = e
             msg = str(e)

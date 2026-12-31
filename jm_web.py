@@ -18,7 +18,7 @@ import traceback
 
 import jm_gui as core
 
-APP_VERSION = "1.5.1"
+APP_VERSION = "1.5.2"
 TITLE = "JMComic 收藏下载器"
 
 VERSION = APP_VERSION
@@ -788,6 +788,24 @@ class Bridge:
                 self.option, client, 1, log=lambda m: self._log(m))
             total_pages = page1.page_count
             total = page1.total
+            # 资料里的收藏数来自登录接口，列表接口偶发滞后（服务端缓存）：不一致时重取一次第 1 页
+            profile_total = int(self.user_info.get("album_favorites") or 0)
+            hint = ""
+            if profile_total and int(total or 0) < profile_total - 2:
+                self._log("收藏列表 total=%s < 资料收藏数 %s，缓存可能滞后，重取第 1 页…" % (total, profile_total))
+                time.sleep(1.2)
+                try:
+                    page1b, client = core.fetch_favorites_page(
+                        self.option, self.option.new_jm_client(), 1,
+                        log=lambda m: self._log(m))
+                    if int(page1b.total or 0) >= int(total or 0):
+                        page1, total = page1b, page1b.total
+                        total_pages = page1.page_count
+                except Exception as e:
+                    self._log("重取第 1 页失败：%s" % str(e)[:80])
+                if int(total or 0) < profile_total - 2:
+                    hint = ("JM 收藏列表返回 %s 部，账号资料显示 %s 部，列表可能仍在缓存中，稍后再刷新试试"
+                            % (total, profile_total))
             self._emit("fav_progress", {"done": 1, "pages": total_pages,
                                         "count": len(page1.content), "total": total})
             workers = max(1, min(int(self.cfg.get("fav_workers", 4)), total_pages))
@@ -825,7 +843,7 @@ class Bridge:
             self.fav_items = self._annotate(items)
             core.save_fav_cache(self.user, items, len(items))
             self._emit("favorites", {"items": self.fav_items, "info": info,
-                                     "total": total})
+                                     "total": total, "hint": hint})
         except Exception as e:
             self._emit("fav_fail", {"error": "%s: %s" % (type(e).__name__, e)})
 
@@ -885,10 +903,12 @@ class Bridge:
                             break
                     if src is None:
                         src = {"aid": aid, "title": aid}
-                    self.fav_raw.append({"album_id": aid, "title": src.get("title", ""),
-                                         "author": src.get("author", ""),
-                                         "category": src.get("category", ""),
-                                         "is_fav": True})
+                    # 新收藏按「收藏时间↓」应排在最前；带上 fav_ts 供 merge_favorites 在
+                    # 服务端列表缓存滞后时把它留在头部
+                    self.fav_raw.insert(0, {"album_id": aid, "title": src.get("title", ""),
+                                            "author": src.get("author", ""),
+                                            "category": src.get("category", ""),
+                                            "is_fav": True, "fav_ts": time.time()})
             else:
                 self.fav_raw = [it for it in self.fav_raw
                                 if str(it.get("album_id") or it.get("aid")) != aid]

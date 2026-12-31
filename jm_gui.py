@@ -51,7 +51,7 @@ from jmcomic import JmOption
 from jmcomic.jm_task_context import DownloadControl
 
 APP_NAME = "JMComic 收藏下载器"
-APP_VERSION = "1.3.8"
+APP_VERSION = "1.3.9"
 
 # 封面缩略图（列表封面视图 / 详情侧栏）尺寸
 THUMB_SIZE = (132, 176)      # 3:4 封面缩略图
@@ -66,6 +66,53 @@ SUFFIX_CHOICES = [
 ]
 
 CATEGORY_ALL = "全部分类"
+
+# ---------------------------------------------------------------- 主题（语义色）
+# 所有界面颜色都从这里取，不在组件里写死色值；切换主题时整体换肤。
+THEMES = {
+    "light": {
+        "bg": "#F3F5F8", "surface": "#FFFFFF", "surface2": "#EDF0F4",
+        "surface3": "#E3E8EF", "text": "#1B2028", "muted": "#6B7280",
+        "border": "#DCE1E8", "border_strong": "#B9C2CE", "accent": "#2F6BFF",
+        "accent_fg": "#FFFFFF", "accent_soft": "#E6EEFF", "selected_bg": "#1F2937",
+        "selected_fg": "#FFFFFF", "success": "#1F8A4C", "danger": "#C23B3B",
+        "warn": "#A15C00", "hover": "#F7F9FC", "row_alt": "#FAFBFD",
+    },
+    "dark": {
+        "bg": "#14161A", "surface": "#1D2026", "surface2": "#262A32",
+        "surface3": "#2F343D", "text": "#E8EAED", "muted": "#9AA3AF",
+        "border": "#333A44", "border_strong": "#4A5563", "accent": "#6EA8FF",
+        "accent_fg": "#0E1726", "accent_soft": "#22314A", "selected_bg": "#E8EAED",
+        "selected_fg": "#14161A", "success": "#58C08A", "danger": "#F07A7A",
+        "warn": "#E0A84A", "hover": "#232730", "row_alt": "#22252B",
+    },
+    "moss": {
+        "bg": "#EDF1EC", "surface": "#F8FAF7", "surface2": "#E4EAE2",
+        "surface3": "#D9E1D7", "text": "#1E2A22", "muted": "#5E6F63",
+        "border": "#CBD6C9", "border_strong": "#A9B9A7", "accent": "#3E7A55",
+        "accent_fg": "#FFFFFF", "accent_soft": "#DCEBE0", "selected_bg": "#2F4A3A",
+        "selected_fg": "#F4F8F4", "success": "#2E7D4F", "danger": "#B4473E",
+        "warn": "#9A6A1E", "hover": "#F1F6EF", "row_alt": "#F4F8F2",
+    },
+}
+THEME_ORDER = ["light", "dark", "moss"]
+THEME_LABELS = {"light": "柔光", "dark": "石墨", "moss": "苔绿"}
+THEME_DESCS = {
+    "light": "柔和灰白 + 深色选中态，适合白天",
+    "dark": "炭灰层次 + 浅色选中态，夜间不刺眼",
+    "moss": "低饱和苔绿，长时间看不累",
+}
+FONT_BASE = ("Microsoft YaHei UI", 9)
+FONT_BOLD = ("Microsoft YaHei UI", 9, "bold")
+FONT_H1 = ("Microsoft YaHei UI", 13, "bold")
+FONT_BRAND = ("Microsoft YaHei UI", 15, "bold")
+FONT_TITLE = ("Microsoft YaHei UI", 18, "bold")
+FONT_SMALL = ("Microsoft YaHei UI", 8)
+
+
+def theme_colors(name):
+    return dict(THEMES.get(name) or THEMES["light"])
+
 
 # 收藏列表排序：JM 接口的 o=mr 就是「收藏时间」（新收藏在前，越往后越早），
 # 其余模式都是在本机对这个顺序再做一次重排。
@@ -174,7 +221,8 @@ def default_config():
         "fav_workers": 4,
         "cover_workers": 4,
         "view_mode": "list",
-    "sort_mode": SORT_TIME_DESC,
+        "sort_mode": SORT_TIME_DESC,
+        "theme": "light",
         "last_user": "",
     }
 
@@ -1736,6 +1784,9 @@ class App(tk.Tk):
         self.minsize(960, 600)
 
         self.cfg = load_config()
+        self.palette = theme_colors(self.cfg.get("theme") or "light")
+        self.nav_key = "all"
+        self._nav_btns = {}
         self.queue = queue.Queue()
         self.option = None
         self.client = None
@@ -1793,21 +1844,214 @@ class App(tk.Tk):
     def _setup_style(self):
         style = ttk.Style(self)
         try:
-            style.theme_use("vista")
+            style.theme_use("clam")          # clam 允许完整控制颜色（vista 主题写不进去）
         except Exception:
             pass
-        base = ("Microsoft YaHei UI", 9)
-        style.configure(".", font=base)
-        style.configure("Title.TLabel", font=("Microsoft YaHei UI", 16, "bold"))
-        style.configure("Sub.TLabel", foreground="#666666")
-        style.configure("Strong.TLabel", font=("Microsoft YaHei UI", 9, "bold"))
-        style.configure("Accent.TButton", font=("Microsoft YaHei UI", 9, "bold"))
-        style.configure("Treeview", font=base, rowheight=24)
-        style.configure("Treeview.Heading", font=("Microsoft YaHei UI", 9, "bold"))
+        p = self.palette
+        style.configure(".", font=FONT_BASE, background=p["bg"], foreground=p["text"])
+        style.configure("TFrame", background=p["bg"])
+        style.configure("Card.TFrame", background=p["surface"])
+        style.configure("Top.TFrame", background=p["surface"])
+        style.configure("Side.TFrame", background=p["surface"])
+        style.configure("Bottom.TFrame", background=p["surface"])
+        style.configure("TLabel", background=p["bg"], foreground=p["text"])
+        style.configure("Sub.TLabel", background=p["bg"], foreground=p["muted"])
+        style.configure("Strong.TLabel", background=p["bg"], foreground=p["text"], font=FONT_BOLD)
+        style.configure("H1.TLabel", background=p["bg"], foreground=p["text"], font=FONT_H1)
+        style.configure("Empty.TLabel", background=p["bg"], foreground=p["muted"], font=("Microsoft YaHei UI", 10))
+        style.configure("Card.TLabel", background=p["surface"], foreground=p["text"])
+        style.configure("CardSub.TLabel", background=p["surface"], foreground=p["muted"])
+        style.configure("CardStrong.TLabel", background=p["surface"], foreground=p["text"], font=FONT_BOLD)
+        style.configure("Title.TLabel", background=p["surface"], foreground=p["text"], font=FONT_TITLE)
+        style.configure("Top.TLabel", background=p["surface"], foreground=p["text"])
+        style.configure("TopSub.TLabel", background=p["surface"], foreground=p["muted"])
+        style.configure("Brand.TLabel", background=p["surface"], foreground=p["accent"], font=FONT_BRAND)
+        style.configure("LoginBrand.TLabel", background=p["bg"], foreground=p["accent"], font=FONT_BRAND)
+        style.configure("Side.TLabel", background=p["surface"], foreground=p["text"])
+        style.configure("SideSub.TLabel", background=p["surface"], foreground=p["muted"])
+        style.configure("SideHead.TLabel", background=p["surface"], foreground=p["muted"], font=("Microsoft YaHei UI", 8, "bold"))
+        style.configure("Bottom.TLabel", background=p["surface"], foreground=p["muted"])
+        style.configure("DetailTitle.TLabel", background=p["surface"], foreground=p["text"],
+                        font=("Microsoft YaHei UI", 10, "bold"))
+        style.configure("TButton", background=p["surface"], foreground=p["text"], bordercolor=p["border"],
+                        lightcolor=p["surface"], darkcolor=p["surface"], focuscolor=p["accent"],
+                        padding=(10, 5), relief="flat", font=FONT_BASE)
+        style.map("TButton",
+                  background=[("disabled", p["surface2"]), ("pressed", p["surface3"]), ("active", p["surface2"])],
+                  foreground=[("disabled", p["muted"])])
+        style.configure("Accent.TButton", background=p["accent"], foreground=p["accent_fg"],
+                        bordercolor=p["accent"], lightcolor=p["accent"], darkcolor=p["accent"],
+                        focuscolor=p["accent"], font=FONT_BOLD, padding=(12, 6), relief="flat")
+        style.map("Accent.TButton",
+                  background=[("disabled", p["surface2"]), ("pressed", p["selected_bg"]), ("active", p["accent"])],
+                  foreground=[("disabled", p["muted"]), ("pressed", p["selected_fg"])])
+        style.configure("Tool.TButton", background=p["surface"], foreground=p["text"],
+                        bordercolor=p["border"], lightcolor=p["surface"], darkcolor=p["surface"],
+                        padding=(8, 5), relief="flat")
+        style.map("Tool.TButton",
+                  background=[("active", p["surface2"]), ("pressed", p["surface3"])])
+        style.configure("Nav.TButton", background=p["surface"], foreground=p["text"],
+                        bordercolor=p["surface"], lightcolor=p["surface"], darkcolor=p["surface"],
+                        padding=(12, 9), relief="flat", anchor="w", font=FONT_BASE)
+        style.map("Nav.TButton", background=[("active", p["surface2"])], foreground=[("active", p["text"])])
+        style.configure("NavSmall.TButton", background=p["surface"], foreground=p["text"],
+                        bordercolor=p["surface"], lightcolor=p["surface"], darkcolor=p["surface"],
+                        padding=(12, 5), relief="flat", anchor="w", font=FONT_SMALL)
+        style.map("NavSmall.TButton", background=[("active", p["surface2"])])
+        style.configure("NavActive.TButton", background=p["selected_bg"], foreground=p["selected_fg"],
+                        bordercolor=p["selected_bg"], lightcolor=p["selected_bg"], darkcolor=p["selected_bg"],
+                        padding=(12, 9), relief="flat", anchor="w", font=FONT_BOLD)
+        style.map("NavActive.TButton", background=[("active", p["selected_bg"])],
+                  foreground=[("active", p["selected_fg"])])
+        style.configure("Toolbutton", background=p["surface"], foreground=p["text"], bordercolor=p["border"],
+                        lightcolor=p["surface"], darkcolor=p["surface"], padding=(9, 5), relief="flat")
+        style.map("Toolbutton",
+                  background=[("selected", p["accent_soft"]), ("active", p["surface2"])],
+                  foreground=[("selected", p["accent"])])
+        style.configure("TEntry", fieldbackground=p["surface"], foreground=p["text"], bordercolor=p["border"],
+                        lightcolor=p["border"], darkcolor=p["border"], insertcolor=p["text"], padding=(7, 5))
+        style.map("TEntry", bordercolor=[("focus", p["accent"])], lightcolor=[("focus", p["accent"])],
+                  darkcolor=[("focus", p["accent"])])
+        style.configure("Search.TEntry", fieldbackground=p["surface"], foreground=p["text"],
+                        bordercolor=p["border"], lightcolor=p["border"], darkcolor=p["border"],
+                        insertcolor=p["text"], padding=(10, 6))
+        style.map("Search.TEntry", bordercolor=[("focus", p["accent"])], lightcolor=[("focus", p["accent"])])
+        style.configure("TCombobox", fieldbackground=p["surface"], foreground=p["text"], bordercolor=p["border"],
+                        lightcolor=p["border"], darkcolor=p["border"], arrowcolor=p["muted"], padding=(6, 4))
+        style.map("TCombobox",
+                  fieldbackground=[("readonly", p["surface"])], foreground=[("readonly", p["text"])],
+                  selectbackground=[("readonly", p["surface"])], selectforeground=[("readonly", p["text"])],
+                  bordercolor=[("focus", p["accent"])])
+        style.configure("TCheckbutton", background=p["bg"], foreground=p["text"], focuscolor=p["bg"],
+                        indicatorbackground=p["surface"], indicatorforeground=p["accent"],
+                        upperbordercolor=p["border_strong"], lowerbordercolor=p["border_strong"])
+        style.map("TCheckbutton", background=[("active", p["bg"])], foreground=[("disabled", p["muted"])])
+        style.configure("Card.TCheckbutton", background=p["surface"], foreground=p["text"],
+                        focuscolor=p["surface"], indicatorbackground=p["surface"],
+                        indicatorforeground=p["accent"], upperbordercolor=p["border_strong"],
+                        lowerbordercolor=p["border_strong"])
+        style.map("Card.TCheckbutton", background=[("active", p["surface"])])
+        style.configure("TSpinbox", fieldbackground=p["surface"], foreground=p["text"], bordercolor=p["border"],
+                        arrowcolor=p["muted"], lightcolor=p["border"], darkcolor=p["border"], padding=(6, 4))
+        style.configure("TMenubutton", background=p["surface"], foreground=p["text"], bordercolor=p["border"],
+                        lightcolor=p["surface"], darkcolor=p["surface"], padding=(8, 5), relief="flat")
+        style.map("TMenubutton", background=[("active", p["surface2"])])
+        style.configure("Treeview", background=p["surface"], fieldbackground=p["surface"], foreground=p["text"],
+                        bordercolor=p["border"], borderwidth=0, rowheight=30, font=FONT_BASE)
+        style.map("Treeview", background=[("selected", p["accent_soft"])],
+                  foreground=[("selected", p["text"])])
+        style.configure("Treeview.Heading", background=p["surface2"], foreground=p["muted"],
+                        bordercolor=p["border"], relief="flat", padding=(6, 6), font=FONT_BOLD)
+        style.map("Treeview.Heading", background=[("active", p["surface3"])])
         try:
-            style.configure("Dl.Horizontal.TProgressbar", thickness=10, troughcolor="#e6e6e6")
+            style.layout("Treeview", [("Treeview.treearea", {"sticky": "nswe"})])
         except Exception:
             pass
+        style.configure("TScrollbar", troughcolor=p["bg"], background=p["surface2"], bordercolor=p["bg"],
+                        arrowcolor=p["muted"], darkcolor=p["surface2"], lightcolor=p["surface2"])
+        style.map("TScrollbar", background=[("active", p["surface3"])])
+        style.configure("TSeparator", background=p["border"])
+        style.configure("Dl.Horizontal.TProgressbar", troughcolor=p["surface2"], background=p["accent"],
+                        bordercolor=p["surface2"], lightcolor=p["accent"], darkcolor=p["accent"], thickness=6)
+        try:
+            self.option_add("*TCombobox*Listbox.background", p["surface"])
+            self.option_add("*TCombobox*Listbox.foreground", p["text"])
+            self.option_add("*TCombobox*Listbox.selectBackground", p["accent_soft"])
+            self.option_add("*TCombobox*Listbox.selectForeground", p["text"])
+            self.option_add("*TCombobox*Listbox.font", FONT_BASE)
+        except Exception:
+            pass
+
+    # ---------------------------------------------------------- 主题切换
+    def _style_menu(self, menu):
+        p = self.palette
+        try:
+            menu.configure(background=p["surface"], foreground=p["text"],
+                           activebackground=p["accent_soft"], activeforeground=p["text"],
+                           disabledforeground=p["muted"], bd=0, relief="flat", font=FONT_BASE)
+        except Exception:
+            pass
+        return menu
+
+    def _restyle_raw_widgets(self):
+        p = self.palette
+        try:
+            self.configure(bg=p["bg"])
+        except Exception:
+            pass
+        prog = getattr(self, "progress", None)
+        if prog is not None and prog.winfo_exists():
+            prog.configure(bg=p["surface2"])
+            try:
+                prog.itemconfigure(self._prog_bar, fill=p["accent"])
+            except Exception:
+                pass
+        log_text = getattr(self, "log_text", None)
+        if log_text is not None and log_text.winfo_exists():
+            log_text.configure(bg=p["surface"], fg=p["text"], insertbackground=p["text"],
+                               selectbackground=p["accent_soft"], selectforeground=p["text"])
+        detail_text = getattr(self, "detail_text", None)
+        if detail_text is not None and detail_text.winfo_exists():
+            detail_text.configure(bg=p["surface"], fg=p["text"], insertbackground=p["text"],
+                                  selectbackground=p["accent_soft"], selectforeground=p["text"])
+            detail_text.tag_configure("k", foreground=p["muted"])
+            detail_text.tag_configure("ok", foreground=p["success"])
+            detail_text.tag_configure("warn", foreground=p["warn"])
+        cover = getattr(self, "detail_cover", None)
+        if cover is not None and cover.winfo_exists():
+            cover.configure(bg=p["surface2"], fg=p["muted"])
+        cover_box = getattr(self, "detail_cover_box", None)
+        if cover_box is not None and cover_box.winfo_exists():
+            cover_box.configure(bg=p["surface2"])
+        canvas = getattr(self, "grid_canvas", None)
+        if canvas is not None and canvas.winfo_exists():
+            canvas.configure(bg=p["bg"])
+        inner = getattr(self, "grid_inner", None)
+        if inner is not None and inner.winfo_exists():
+            inner.configure(bg=p["bg"])
+        tree = getattr(self, "tree", None)
+        if tree is not None and tree.winfo_exists():
+            tree.tag_configure("odd", background=p["row_alt"])
+            tree.tag_configure("done", foreground=p["muted"])
+        for menu in list(getattr(self, "_menus", [])):
+            try:
+                if menu.winfo_exists():
+                    self._style_menu(menu)
+            except Exception:
+                pass
+        if getattr(self, "grid_frame", None) is not None and self.grid_var.get():
+            self._repaint_cells()
+
+    def _apply_theme(self, name=None, save=True):
+        if name:
+            self.cfg["theme"] = name if name in THEMES else "light"
+            if save:
+                save_config(self.cfg)
+        self.palette = theme_colors(self.cfg.get("theme") or "light")
+        self._setup_style()
+        self._restyle_raw_widgets()
+        label = THEME_LABELS.get(self.cfg.get("theme") or "light", "柔光")
+        for attr in ("theme_btn", "login_theme_btn"):
+            w = getattr(self, attr, None)
+            if w is not None and w.winfo_exists():
+                w.configure(text=f"◐ {label}")
+        main = getattr(self, "main_frame", None)
+        if main is not None and main.winfo_exists() and main.winfo_ismapped():
+            try:
+                self.refresh_view()
+            except Exception:
+                pass
+
+    def _set_theme(self, name):
+        if name not in THEMES:
+            return
+        self._apply_theme(name)
+        self.log(f"主题已切换：{THEME_LABELS.get(name, name)}")
+
+    def _cycle_theme(self):
+        cur = self.cfg.get("theme") or "light"
+        nxt = THEME_ORDER[(THEME_ORDER.index(cur) + 1) % len(THEME_ORDER)] if cur in THEME_ORDER else "light"
+        self._set_theme(nxt)
 
     def _setup_logging(self):
         root = logging.getLogger()
@@ -1818,40 +2062,47 @@ class App(tk.Tk):
 
     # ---------------------------------------------------------- 登录页
     def _build_login_frame(self):
-        f = ttk.Frame(self.container, padding=40)
-        box = ttk.Frame(f)
-        box.place(relx=0.5, rely=0.42, anchor="center")
+        f = ttk.Frame(self.container, style="TFrame")
+        p = self.palette
+        cur = self.cfg.get("theme") or "light"
+        self.login_theme_btn = ttk.Button(f, text=f"◐ {THEME_LABELS.get(cur, '柔光')}",
+                                          style="Tool.TButton", command=self._cycle_theme)
+        self.login_theme_btn.place(relx=1.0, x=-18, y=14, anchor="ne")
+        ttk.Label(f, text="● JMComic", style="LoginBrand.TLabel").place(x=20, y=14)
 
-        ttk.Label(box, text=APP_NAME, style="Title.TLabel").grid(row=0, column=0, columnspan=2, sticky="w")
-        ttk.Label(box, text=f"v{APP_VERSION} · 输入自己的 JM 账号即可下载本人收藏，账号资料仅保存在本机",
-                  style="Sub.TLabel").grid(row=1, column=0, columnspan=2, sticky="w", pady=(4, 22))
+        box = ttk.Frame(f, style="Card.TFrame", padding=(30, 26))
+        box.place(relx=0.5, rely=0.47, anchor="center")
+        ttk.Label(box, text="欢迎回来", style="Title.TLabel").pack(anchor="w")
+        ttk.Label(box, text=f"JMComic 收藏下载器 v{APP_VERSION} · 登录后管理收藏、下载与观看",
+                  style="CardSub.TLabel").pack(anchor="w", pady=(4, 20))
 
-        ttk.Label(box, text="账号").grid(row=2, column=0, sticky="e", padx=(0, 10), pady=6)
+        ttk.Label(box, text="账号", style="CardSub.TLabel").pack(anchor="w")
         self.user_var = tk.StringVar()
-        self.user_combo = ttk.Combobox(box, textvariable=self.user_var, width=30)
-        self.user_combo.grid(row=2, column=1, sticky="w", pady=6)
-
-        ttk.Label(box, text="密码").grid(row=3, column=0, sticky="e", padx=(0, 10), pady=6)
+        self.user_combo = ttk.Combobox(box, textvariable=self.user_var, width=32)
+        self.user_combo.pack(fill="x", pady=(2, 10))
+        ttk.Label(box, text="密码", style="CardSub.TLabel").pack(anchor="w")
         self.pwd_var = tk.StringVar()
-        self.pwd_entry = ttk.Entry(box, textvariable=self.pwd_var, width=32, show="*")
-        self.pwd_entry.grid(row=3, column=1, sticky="w", pady=6)
+        self.pwd_entry = ttk.Entry(box, textvariable=self.pwd_var, width=34, show="*")
+        self.pwd_entry.pack(fill="x", pady=(2, 8))
 
-        opt = ttk.Frame(box)
-        opt.grid(row=4, column=1, sticky="w", pady=(2, 14))
+        opt = ttk.Frame(box, style="Card.TFrame")
+        opt.pack(fill="x", pady=(0, 14))
         self.remember_var = tk.BooleanVar(value=True)
-        ttk.Checkbutton(opt, text="记住本机", variable=self.remember_var).pack(side="left")
+        ttk.Checkbutton(opt, text="记住本机", variable=self.remember_var,
+                        style="Card.TCheckbutton").pack(side="left")
         self.show_pwd_var = tk.BooleanVar(value=False)
-        ttk.Checkbutton(opt, text="显示密码", variable=self.show_pwd_var,
+        ttk.Checkbutton(opt, text="显示密码", variable=self.show_pwd_var, style="Card.TCheckbutton",
                         command=self._toggle_pwd).pack(side="left", padx=(14, 0))
 
-        self.login_btn = ttk.Button(box, text="登 录", width=32, style="Accent.TButton", command=self.do_login)
-        self.login_btn.grid(row=5, column=1, sticky="w")
+        self.login_btn = ttk.Button(box, text="登 录", width=30, style="Accent.TButton", command=self.do_login)
+        self.login_btn.pack(fill="x", pady=(2, 0))
+        self.login_status = ttk.Label(box, text="", style="CardSub.TLabel", wraplength=340)
+        self.login_status.pack(anchor="w", pady=(12, 0))
+
+        ttk.Label(f, text="账号资料只保存在本机 · 数据来自你登录的 JM 账号",
+                  style="Sub.TLabel").place(relx=0.5, rely=0.93, anchor="center")
         self.user_combo.bind("<<ComboboxSelected>>", self._on_pick_account)
         self.pwd_entry.bind("<Return>", lambda e: self.do_login())
-
-        self.login_status = ttk.Label(box, text="", style="Sub.TLabel", wraplength=420)
-        self.login_status.grid(row=6, column=0, columnspan=2, sticky="w", pady=(14, 0))
-
         self._refresh_accounts()
         self.user_combo.focus_set()
         return f
@@ -1944,86 +2195,123 @@ class App(tk.Tk):
 
     # ---------------------------------------------------------- 主界面
     def _build_main_frame(self):
-        f = ttk.Frame(self.container, padding=(12, 10))
+        f = ttk.Frame(self.container, style="TFrame")
+        p = self.palette
 
-        # —— 顶栏：账号信息 + 全局动作
-        top = ttk.Frame(f)
+        # ---------------- 顶栏：品牌 + 全局搜索 + 视图/账号动作
+        top = ttk.Frame(f, style="Top.TFrame", padding=(14, 9))
         top.pack(fill="x")
-        self.account_label = ttk.Label(top, text="账号：-", style="Strong.TLabel")
-        self.account_label.pack(side="left")
-        self.out_label = ttk.Label(top, text="", style="Sub.TLabel")
-        self.out_label.pack(side="left", padx=(14, 0))
-        ttk.Button(top, text="切换账号", width=9, command=self.logout).pack(side="right", padx=(6, 0))
-        ttk.Button(top, text="设置", width=7, command=self.open_settings).pack(side="right", padx=(6, 0))
-        ttk.Button(top, text="记录", width=7, command=self.open_records).pack(side="right", padx=(6, 0))
-        ttk.Button(top, text="刷新收藏", width=9, command=self.refresh_favorites).pack(side="right")
+        ttk.Label(top, text="JMComic", style="Brand.TLabel").pack(side="left")
+        ttk.Label(top, text=f"v{APP_VERSION}", style="TopSub.TLabel").pack(side="left", padx=(6, 16))
 
-        # —— 工具行：搜索 / 分类 / 勾选 / 快捷下载
-        bar = ttk.Frame(f)
-        bar.pack(fill="x", pady=(9, 6))
-        ttk.Label(bar, text="搜索").pack(side="left")
         self.search_var = tk.StringVar()
-        self.search_entry = ttk.Entry(bar, textvariable=self.search_var, width=20)
-        self.search_entry.pack(side="left", padx=(4, 6))
-        self.search_var.trace_add("write", lambda *_: self.refresh_view())
+        self.search_entry = ttk.Entry(top, textvariable=self.search_var, width=34, style="Search.TEntry")
+        self.search_entry.pack(side="left")
         self.search_entry.bind("<Return>", lambda e: self.do_search())
-        self.search_btn = ttk.Button(bar, text="搜全网", width=7, command=self.do_search)
-        self.search_btn.pack(side="left")
-        self.back_btn = ttk.Button(bar, text="返回收藏", width=9, command=self.exit_search)
+        self.search_var.trace_add("write", lambda *_: self.refresh_view())
+        self.search_btn = ttk.Button(top, text="搜全网", style="Tool.TButton", command=self.do_search)
+        self.search_btn.pack(side="left", padx=(6, 0))
+        self.back_btn = ttk.Button(top, text="返回收藏", style="Tool.TButton", command=self.exit_search)
 
+        self.grid_var = tk.BooleanVar(value=str(self.cfg.get("view_mode") or "list") == "grid")
+        self.side_var = tk.BooleanVar(value=False)
+        ttk.Button(top, text="切换账号", style="Tool.TButton", command=self.logout).pack(side="right", padx=(6, 0))
+        self.theme_btn = ttk.Button(top, text=f"◐ {THEME_LABELS.get(self.cfg.get('theme') or 'light', '柔光')}",
+                                    style="Tool.TButton", command=self._cycle_theme)
+        self.theme_btn.pack(side="right", padx=(6, 0))
+        self.side_chk = ttk.Checkbutton(top, text="详情", style="Toolbutton",
+                                        variable=self.side_var, command=self._on_side_chk)
+        self.side_chk.pack(side="right", padx=(6, 0))
+        self.grid_chk = ttk.Checkbutton(top, text="封面", style="Toolbutton",
+                                        variable=self.grid_var, command=self._on_grid_chk)
+        self.grid_chk.pack(side="right", padx=(6, 0))
+        ttk.Button(top, text="刷新收藏", style="Tool.TButton", command=self.refresh_favorites).pack(
+            side="right", padx=(0, 6))
+
+        # ---------------- 主体：左侧导航 + 主内容
+        body = ttk.Frame(f, style="TFrame")
+        body.pack(fill="both", expand=True, padx=14, pady=(12, 12))
+
+        nav = ttk.Frame(body, style="Side.TFrame", width=196, padding=(8, 12))
+        nav.pack(side="left", fill="y")
+        nav.pack_propagate(False)
+        ttk.Label(nav, text="资料库", style="SideHead.TLabel").pack(anchor="w", padx=6, pady=(0, 6))
+        for key, label in (("all", "全部收藏"), ("new", "未下载"), ("done", "已下载")):
+            b = ttk.Button(nav, text=label, style="Nav.TButton",
+                           command=lambda k=key: self._set_nav(k))
+            b.pack(fill="x", pady=1)
+            self._nav_btns[key] = b
+        ttk.Separator(nav, orient="horizontal").pack(fill="x", pady=(10, 8))
+        ttk.Label(nav, text="分类", style="SideHead.TLabel").pack(anchor="w", padx=6, pady=(0, 4))
+        self.cat_nav = ttk.Frame(nav, style="Side.TFrame")
+        self.cat_nav.pack(fill="x")
+
+        nav_bottom = ttk.Frame(nav, style="Side.TFrame")
+        nav_bottom.pack(side="bottom", fill="x")
+        ttk.Button(nav_bottom, text="下载记录", style="Tool.TButton",
+                   command=self.open_records).pack(fill="x", pady=1)
+        ttk.Button(nav_bottom, text="设置", style="Tool.TButton",
+                   command=self.open_settings).pack(fill="x", pady=1)
+        ttk.Separator(nav_bottom, orient="horizontal").pack(fill="x", pady=6)
+        self.account_label = ttk.Label(nav_bottom, text="账号：-", style="Side.TLabel")
+        self.account_label.pack(anchor="w")
+        self.out_label = ttk.Label(nav_bottom, text="", style="SideSub.TLabel",
+                                   wraplength=172, justify="left")
+        self.out_label.pack(anchor="w", pady=(2, 0))
+
+        content = ttk.Frame(body, style="TFrame")
+        content.pack(side="left", fill="both", expand=True, padx=(14, 0))
+
+        head = ttk.Frame(content, style="TFrame")
+        head.pack(fill="x")
+        self.header_title = ttk.Label(head, text="全部收藏", style="H1.TLabel")
+        self.header_title.pack(side="left")
+        self.count_label = ttk.Label(head, text="", style="Sub.TLabel")
+        self.count_label.pack(side="left", padx=(12, 0), pady=(4, 0))
+
+        bar = ttk.Frame(content, style="TFrame")
+        bar.pack(fill="x", pady=(8, 8))
+        ttk.Label(bar, text="分类", style="Sub.TLabel").pack(side="left")
         self.cat_var = tk.StringVar(value=CATEGORY_ALL)
-        self.cat_combo = ttk.Combobox(bar, textvariable=self.cat_var, width=9, state="readonly",
+        self.cat_combo = ttk.Combobox(bar, textvariable=self.cat_var, width=10, state="readonly",
                                       values=[CATEGORY_ALL])
-        self.cat_combo.pack(side="left")
+        self.cat_combo.pack(side="left", padx=(4, 10))
         self.cat_combo.bind("<<ComboboxSelected>>", lambda e: self.refresh_view())
-
-        ttk.Label(bar, text="排序").pack(side="left", padx=(8, 2))
+        ttk.Label(bar, text="排序", style="Sub.TLabel").pack(side="left")
         self.sort_var = tk.StringVar(value=self.cfg.get("sort_mode") or SORT_TIME_DESC)
-        self.sort_combo = ttk.Combobox(bar, textvariable=self.sort_var, width=9, state="readonly",
+        self.sort_combo = ttk.Combobox(bar, textvariable=self.sort_var, width=10, state="readonly",
                                        values=SORT_MODES)
-        self.sort_combo.pack(side="left")
+        self.sort_combo.pack(side="left", padx=(4, 10))
         self.sort_combo.bind("<<ComboboxSelected>>", lambda e: self._on_sort_change())
-
-        ttk.Button(bar, text="全选", width=6, command=self.check_all_view).pack(side="left", padx=(10, 2))
-        ttk.Button(bar, text="清空", width=6, command=self.clear_checked).pack(side="left", padx=2)
-
+        ttk.Button(bar, text="全选", style="Tool.TButton", command=self.check_all_view).pack(side="left")
+        ttk.Button(bar, text="清空", style="Tool.TButton", command=self.clear_checked).pack(
+            side="left", padx=(4, 0))
         self.only_new = tk.BooleanVar(value=bool(self.cfg.get("only_new", False)))
         ttk.Checkbutton(bar, text="只看未下载", variable=self.only_new,
                         command=self._toggle_only_new).pack(side="left", padx=(10, 0))
 
-        # 视图切换（封面宫格 / 详情侧栏）
-        self.grid_var = tk.BooleanVar(value=str(self.cfg.get("view_mode") or "list") == "grid")
-        self.grid_chk = ttk.Checkbutton(bar, text="封面", style="Toolbutton",
-                                        variable=self.grid_var, command=self._on_grid_chk)
-        self.grid_chk.pack(side="right", padx=(10, 0))
-        self.side_var = tk.BooleanVar(value=False)
-        self.side_chk = ttk.Checkbutton(bar, text="详情", style="Toolbutton",
-                                        variable=self.side_var, command=self._on_side_chk)
-        self.side_chk.pack(side="right", padx=(4, 0))
-
-        # 快捷下载放右侧，和「下载」按钮同一视觉区
-        ttk.Button(bar, text="下载", width=7, style="Accent.TButton",
-                   command=self.download_by_text).pack(side="right", padx=(4, 12))
+        ttk.Button(bar, text="下载", style="Accent.TButton", command=self.download_by_text).pack(
+            side="right", padx=(4, 8))
         self.quick_var = tk.StringVar()
         qe = ttk.Entry(bar, textvariable=self.quick_var, width=14)
-        qe.pack(side="right", padx=(6, 0))
+        qe.pack(side="right")
         qe.bind("<Return>", lambda e: self.download_by_text())
-        ttk.Label(bar, text="序号/ID", style="Sub.TLabel").pack(side="right")
+        ttk.Label(bar, text="序号/ID", style="Sub.TLabel").pack(side="right", padx=(0, 4))
 
-        # —— 中部：列表/宫格 + 右侧详情侧栏
-        mid = ttk.Frame(f)
+        # 中部：列表/宫格 + 右侧详情侧栏（默认不打开）
+        mid = ttk.Frame(content, style="TFrame")
         mid.pack(fill="both", expand=True)
         self.sidebar = self._build_sidebar(mid)     # 默认不 pack，即默认关闭
-        table_wrap = ttk.Frame(mid)
+        table_wrap = ttk.Frame(mid, style="TFrame")
         table_wrap.pack(side="left", fill="both", expand=True)
         self.table_wrap = table_wrap
         cols = ("n", "id", "title", "author", "cat", "fav", "state")
-        self.list_frame = ttk.Frame(table_wrap)
+        self.list_frame = ttk.Frame(table_wrap, style="TFrame")
         self.list_frame.pack(fill="both", expand=True)
         self.tree = ttk.Treeview(self.list_frame, columns=cols, show="headings", selectmode="extended")
-        heads = {"n": ("选 / 序号", 88), "id": ("相册ID", 96), "title": ("标题", 430),
-                 "author": ("作者", 130), "cat": ("分类", 72), "fav": ("收藏", 86),
-                 "state": ("状态", 76)}
+        heads = {"n": ("选 / 序号", 74), "id": ("相册ID", 84), "title": ("标题", 300),
+                 "author": ("作者", 100), "cat": ("分类", 60), "fav": ("收藏", 80),
+                 "state": ("状态", 66)}
         for c in cols:
             text, width = heads[c]
             self.tree.heading(c, text=text)
@@ -2040,117 +2328,181 @@ class App(tk.Tk):
         self.tree.bind("<space>", self._on_space)
         self.tree.bind("<Double-1>", self._on_tree_double)
         self.tree.bind("<<TreeviewSelect>>", self._on_tree_select)
-        self.tree.tag_configure("odd", background="#fafafa")
-        self.tree.tag_configure("done", foreground="#888888")
+        self.tree.tag_configure("odd", background=p["row_alt"])
+        self.tree.tag_configure("done", foreground=p["muted"])
 
         # 封面宫格视图（与列表互斥显示）；是否显示留到界面搭完再判断
         self._build_grid(table_wrap)
+        self.empty_label = ttk.Label(table_wrap, text="", style="Empty.TLabel", justify="center")
 
-        # —— 底部：进度 + 状态 + 动作
-        bottom = ttk.Frame(f)
-        bottom.pack(fill="x", pady=(8, 0))
-
-        self.progress = tk.Canvas(bottom, height=8, bd=0, highlightthickness=0, bg="#e9e9e9")
+        # ---------------- 底部：进度 + 状态 + 动作
+        bottom = ttk.Frame(content, style="Bottom.TFrame", padding=(10, 8))
+        bottom.pack(fill="x", pady=(10, 0))
+        self.progress = tk.Canvas(bottom, height=6, bd=0, highlightthickness=0, bg=p["surface2"])
         self.progress.pack(fill="x")
-        self._prog_bar = self.progress.create_rectangle(0, 0, 0, 8, fill="#2f8f4e", width=0)
+        self._prog_bar = self.progress.create_rectangle(0, 0, 0, 6, fill=p["accent"], width=0)
         self.progress.bind("<Configure>", lambda e: self._draw_progress())
-        line = ttk.Frame(bottom)
+        line = ttk.Frame(bottom, style="Bottom.TFrame")
         line.pack(fill="x", pady=(6, 0))
-        self.status_label = ttk.Label(line, text="就绪", style="Sub.TLabel")
+        self.status_label = ttk.Label(line, text="就绪", style="Bottom.TLabel")
         self.status_label.pack(side="left")
-        self.count_label = ttk.Label(line, text="", style="Sub.TLabel")
-        self.count_label.pack(side="left", padx=(14, 0))
-        self.grid_hint = ttk.Label(line, style="Sub.TLabel",
-                                   text="单击 = 详情 · Ctrl+单击 = 勾选 · Shift+单击 = 连续勾选")
-        ttk.Button(line, text="日志", width=6, command=self.toggle_log).pack(side="right", padx=(6, 0))
-        self.more_btn = ttk.Menubutton(line, text="更多", width=6)
-        more = tk.Menu(self.more_btn, tearoff=False)
-        more.add_command(label="导出收藏列表…", command=self.export_list)
-        more.add_command(label="打开下载目录", command=self.open_out_dir)
-        more.add_separator()
-        more.add_command(label="使用说明", command=self.show_help)
-        self.more_btn["menu"] = more
+        self.grid_hint = ttk.Label(line, style="Bottom.TLabel",
+                                   text="单击详情 · Ctrl 勾选 · Shift 连选")
+        ttk.Button(line, text="日志", style="Tool.TButton", command=self.toggle_log).pack(
+            side="right", padx=(6, 0))
+        self.more_menu = self._style_menu(tk.Menu(self, tearoff=False))
+        self.more_menu.add_command(label="导出收藏列表…", command=self.export_list)
+        self.more_menu.add_command(label="打开下载目录", command=self.open_out_dir)
+        self.more_menu.add_separator()
+        self.more_menu.add_command(label="使用说明", command=self.show_help)
+        self.more_btn = ttk.Menubutton(line, text="更多", style="Tool.TButton")
+        self.more_btn["menu"] = self.more_menu
         self.more_btn.pack(side="right", padx=(6, 0))
-        self.stop_btn = ttk.Button(line, text="停止", width=7, state="disabled", command=self.stop_download)
+        self.stop_btn = ttk.Button(line, text="停止", state="disabled", command=self.stop_download)
         self.stop_btn.pack(side="right", padx=(6, 0))
-        self.dl_btn = ttk.Button(line, text="下载所选", width=12, style="Accent.TButton",
+        self.dl_btn = ttk.Button(line, text="下载所选", style="Accent.TButton",
                                  command=self.download_checked)
         self.dl_btn.pack(side="right")
-        self.search_prev_btn = ttk.Button(line, text="上一页", width=7,
+        self.search_prev_btn = ttk.Button(line, text="上一页",
                                           command=lambda: self.do_search(self.search_page_no - 1))
-        self.search_next_btn = ttk.Button(line, text="下一页", width=7,
+        self.search_next_btn = ttk.Button(line, text="下一页",
                                           command=lambda: self.do_search(self.search_page_no + 1))
 
         # —— 可折叠日志
-        self.log_wrap = ttk.Frame(f)
-        self.log_head = ttk.Frame(self.log_wrap)
+        self.log_wrap = ttk.Frame(content, style="TFrame")
+        self.log_head = ttk.Frame(self.log_wrap, style="TFrame")
         self.log_head.pack(fill="x")
         ttk.Label(self.log_head, text="运行日志", style="Sub.TLabel").pack(side="left")
-        ttk.Button(self.log_head, text="清空", width=5, command=self.clear_log).pack(side="right")
-        self.log_text = tk.Text(self.log_wrap, height=7, wrap="none", font=("Consolas", 9))
+        ttk.Button(self.log_head, text="清空", style="Tool.TButton", command=self.clear_log).pack(side="right")
+        self.log_text = tk.Text(self.log_wrap, height=7, wrap="none", font=("Consolas", 9),
+                                bg=p["surface"], fg=p["text"], insertbackground=p["text"],
+                                selectbackground=p["accent_soft"], selectforeground=p["text"],
+                                bd=0, highlightthickness=0)
         lsb = ttk.Scrollbar(self.log_wrap, orient="vertical", command=self.log_text.yview)
         self.log_text.configure(yscrollcommand=lsb.set, state="disabled")
         self.log_text.pack(side="left", fill="both", expand=True, pady=(4, 0))
         lsb.pack(side="right", fill="y", pady=(4, 0))
 
+        self._refresh_cat_nav()
+        self._set_nav("all", refresh=False)
+        self.bind_all("<Control-f>", self._focus_search, add="+")
         if self.grid_var.get():          # 上次退出时是封面视图，直接恢复
             self.list_frame.pack_forget()
             self.grid_frame.pack(fill="both", expand=True)
             self.grid_hint.pack(side="right", padx=(0, 10))
             self.after(60, self._grid_layout)
-
         return f
+
+    def _focus_search(self, _evt=None):
+        try:
+            self.search_entry.focus_set()
+            self.search_entry.selection_range(0, "end")
+        except Exception:
+            pass
+        return "break"
+
+    def _set_nav(self, key, refresh=True):
+        self.nav_key = key if key in ("all", "new", "done") else "all"
+        for k, btn in getattr(self, "_nav_btns", {}).items():
+            try:
+                btn.configure(style="NavActive.TButton" if k == self.nav_key else "Nav.TButton")
+            except Exception:
+                pass
+        if refresh:
+            self.refresh_view()
+
+    def _set_cat(self, cat):
+        self.cat_var.set(cat or CATEGORY_ALL)
+        self.refresh_view()
+
+    def _refresh_cat_nav(self):
+        frame = getattr(self, "cat_nav", None)
+        combo = getattr(self, "cat_combo", None)
+        if frame is None or combo is None:
+            return
+        try:
+            if not frame.winfo_exists():
+                return
+        except Exception:
+            return
+        for w in frame.winfo_children():
+            w.destroy()
+        try:
+            values = [str(v) for v in combo["values"]]
+        except Exception:
+            values = [CATEGORY_ALL]
+        cats = [CATEGORY_ALL] + [c for c in values if c != CATEGORY_ALL]
+        items = self._current_items()
+        counts = {}
+        for it in items:
+            key = it.get("category") or "其他"
+            counts[key] = counts.get(key, 0) + 1
+        cur = self.cat_var.get()
+        for c in cats:
+            n = len(items) if c == CATEGORY_ALL else counts.get(c, 0)
+            ttk.Button(frame, text=f"{c}  {n}",
+                       style="NavActive.TButton" if c == cur else "NavSmall.TButton",
+                       command=lambda cc=c: self._set_cat(cc)).pack(fill="x", pady=1)
+
+    def _update_out_label(self):
+        out = self.cfg.get("out_dir", "")
+        try:
+            self.out_label.configure(text=f"输出：{out}")
+        except Exception:
+            pass
 
     def _update_out_label(self):
         self.out_label.configure(text=f"输出：{self.cfg.get('out_dir')}")
 
     # ---------------------------------------------------------- 详情侧栏
     def _build_sidebar(self, parent):
-        box = ttk.Frame(parent, width=300, padding=(10, 6, 6, 6))
+        p = self.palette
+        box = ttk.Frame(parent, style="Card.TFrame", width=300, padding=(12, 10))
         box.pack_propagate(False)
 
-        head = ttk.Frame(box)
+        head = ttk.Frame(box, style="Card.TFrame")
         head.pack(fill="x")
-        ttk.Label(head, text="漫画详情", style="Strong.TLabel").pack(side="left")
-        ttk.Button(head, text="✕", width=3,
+        ttk.Label(head, text="漫画详情", style="CardStrong.TLabel").pack(side="left")
+        ttk.Button(head, text="✕", width=3, style="Tool.TButton",
                    command=lambda: self._toggle_sidebar(False)).pack(side="right")
 
         self.detail_title = ttk.Label(box, text="在列表或封面中点选一部漫画",
-                                      wraplength=278, justify="left", style="Strong.TLabel")
-        self.detail_title.pack(fill="x", pady=(6, 6))
+                                      wraplength=268, justify="left", style="DetailTitle.TLabel")
+        self.detail_title.pack(fill="x", pady=(8, 8))
 
-        cover_box = tk.Frame(box, bg="#ffffff", width=COVER_BIG[0], height=COVER_BIG[1])
-        cover_box.pack(fill="x")
-        cover_box.pack_propagate(False)
-        self.detail_cover = tk.Label(cover_box, bg="#ffffff", fg="#c0c0c0", text="封面")
+        self.detail_cover_box = tk.Frame(box, bg=p["surface2"], width=COVER_BIG[0], height=COVER_BIG[1])
+        self.detail_cover_box.pack(fill="x")
+        self.detail_cover_box.pack_propagate(False)
+        self.detail_cover = tk.Label(self.detail_cover_box, bg=p["surface2"], fg=p["muted"], text="封面")
         self.detail_cover.pack(fill="both", expand=True)
         self._detail_cover_img = None
 
-        meta_wrap = ttk.Frame(box)
+        meta_wrap = ttk.Frame(box, style="Card.TFrame")
         meta_wrap.pack(fill="both", expand=True, pady=(8, 6))
         self.detail_text = tk.Text(meta_wrap, wrap="word", width=10, height=10, bd=0,
-                                   highlightthickness=0, font=("Microsoft YaHei UI", 9),
-                                   spacing1=1, spacing3=3, background="#ffffff")
+                                   highlightthickness=0, font=FONT_BASE,
+                                   spacing1=1, spacing3=3, background=p["surface"],
+                                   foreground=p["text"], insertbackground=p["text"])
         dsb = ttk.Scrollbar(meta_wrap, orient="vertical", command=self.detail_text.yview)
         self.detail_text.configure(yscrollcommand=dsb.set, state="disabled")
         dsb.pack(side="right", fill="y")
         self.detail_text.pack(side="left", fill="both", expand=True)
-        self.detail_text.tag_configure("k", foreground="#7a7a7a")
-        self.detail_text.tag_configure("h", font=("Microsoft YaHei UI", 9, "bold"))
-        self.detail_text.tag_configure("ok", foreground="#2f8f4e")
-        self.detail_text.tag_configure("warn", foreground="#b06a00")
+        self.detail_text.tag_configure("k", foreground=p["muted"])
+        self.detail_text.tag_configure("h", font=FONT_BOLD)
+        self.detail_text.tag_configure("ok", foreground=p["success"])
+        self.detail_text.tag_configure("warn", foreground=p["warn"])
 
-        act = ttk.Frame(box)
+        act = ttk.Frame(box, style="Card.TFrame")
         act.pack(fill="x")
-        ttk.Button(act, text="观看", command=self._watch_detail).pack(side="left")
+        ttk.Button(act, text="观看", style="Tool.TButton", command=self._watch_detail).pack(side="left")
         ttk.Button(act, text="下载这一部", style="Accent.TButton",
                    command=self._download_detail).pack(side="left", padx=(4, 0))
-        act2 = ttk.Frame(box)
+        act2 = ttk.Frame(box, style="Card.TFrame")
         act2.pack(fill="x", pady=(4, 0))
-        self.detail_fav_btn = ttk.Button(act2, text="收藏", width=10,
+        self.detail_fav_btn = ttk.Button(act2, text="收藏", style="Tool.TButton",
                                          command=self._toggle_fav_detail)
         self.detail_fav_btn.pack(side="left")
-        ttk.Button(act2, text="打开文件夹",
+        ttk.Button(act2, text="打开文件夹", style="Tool.TButton",
                    command=self._open_detail_dir).pack(side="left", padx=(4, 0))
         return box
 
@@ -2387,12 +2739,13 @@ class App(tk.Tk):
     # ---------------------------------------------------------- 封面宫格视图
     def _build_grid(self, parent):
         self.grid_frame = ttk.Frame(parent)
-        self.grid_canvas = tk.Canvas(self.grid_frame, bd=0, highlightthickness=0, bg="#ffffff")
+        p = self.palette
+        self.grid_canvas = tk.Canvas(self.grid_frame, bd=0, highlightthickness=0, bg=p["bg"])
         gsb = ttk.Scrollbar(self.grid_frame, orient="vertical", command=self.grid_canvas.yview)
         self.grid_canvas.configure(yscrollcommand=gsb.set)
         gsb.pack(side="right", fill="y")
         self.grid_canvas.pack(side="left", fill="both", expand=True)
-        self.grid_inner = tk.Frame(self.grid_canvas, bg="#ffffff")
+        self.grid_inner = tk.Frame(self.grid_canvas, bg=p["bg"])
         self.grid_canvas.create_window(0, 0, window=self.grid_inner, anchor="nw")
         self.grid_canvas.bind("<Configure>", lambda e: self._grid_layout())
         self.grid_canvas.bind("<MouseWheel>", self._grid_wheel)
@@ -2437,22 +2790,55 @@ class App(tk.Tk):
         self._grid_render()
 
     def _make_cell(self):
-        fr = tk.Frame(self.grid_inner, bg="#ffffff", highlightthickness=1,
-                      highlightbackground="#ffffff")
-        box = tk.Frame(fr, bg="#f2f2f2", width=THUMB_SIZE[0], height=THUMB_SIZE[1])
-        box.pack(pady=(3, 0))
+        p = self.palette
+        fr = tk.Frame(self.grid_inner, bg=p["surface"], highlightthickness=1,
+                      highlightbackground=p["surface"])
+        box = tk.Frame(fr, bg=p["surface2"], width=THUMB_SIZE[0], height=THUMB_SIZE[1])
+        box.pack(pady=(4, 0))
         box.pack_propagate(False)          # 固定像素尺寸，占位文字不会把格子撑变形
-        img = tk.Label(box, bg="#f2f2f2", fg="#b0b0b0", bd=0, text="")
+        img = tk.Label(box, bg=p["surface2"], fg=p["muted"], bd=0, text="")
         img.pack(fill="both", expand=True)
-        name = tk.Label(fr, bg="#ffffff", fg="#333333", wraplength=CELL_W - 18, justify="center",
-                        font=("Microsoft YaHei UI", 8))
-        name.pack(fill="x", padx=3, pady=(2, 0))
-        cell = {"frame": fr, "box": box, "img": img, "name": name, "aid": ""}
-        for w in (fr, box, img, name):
+        star = tk.Label(box, bg=p["surface2"], fg=p["accent"], text="", bd=0,
+                        font=("Segoe UI Symbol", 11))
+        star.place(relx=1.0, x=-6, y=4, anchor="ne")
+        name = tk.Label(fr, bg=p["surface"], fg=p["text"], wraplength=CELL_W - 20, justify="center",
+                        font=FONT_SMALL)
+        name.pack(fill="x", padx=4, pady=(3, 2))
+        cell = {"frame": fr, "box": box, "img": img, "star": star, "name": name, "aid": ""}
+        for w in (fr, box, img, star, name):
             w.bind("<Button-1>", lambda e, c=cell: self._cell_click(c, e))
             w.bind("<Button-3>", lambda e, c=cell: self._cell_right(e, c))
             w.bind("<MouseWheel>", self._grid_wheel)
+            w.bind("<Enter>", lambda e, c=cell: self._cell_hover(c, True))
+            w.bind("<Leave>", lambda e, c=cell: self._cell_hover(c, False))
         return cell
+
+    def _cell_hover(self, cell, on):
+        aid = cell.get("aid")
+        if not aid:
+            return
+        p = self.palette
+        if not on:
+            # 指针只是移进格子的子控件时不算离开
+            try:
+                w = self.winfo_containing(*self.winfo_pointerxy())
+                fr = str(cell["frame"])
+                if w is not None and (w is cell["frame"] or str(w).startswith(fr + ".")):
+                    return
+            except Exception:
+                pass
+        if aid in self.checked:
+            border = p["success"]
+        elif aid == getattr(self, "detail_aid", ""):
+            border = p["accent"]
+        elif on:
+            border = p["border_strong"]
+        else:
+            border = p["surface"]
+        try:
+            cell["frame"].configure(highlightbackground=border)
+        except Exception:
+            pass
 
     def _grid_render(self):
         if not self.grid_var.get():
@@ -2502,6 +2888,7 @@ class App(tk.Tk):
             cell["frame"].place_forget()
 
     def _fill_cell(self, cell, aid, it):
+        p = self.palette
         checked = aid in self.checked
         done = self._is_done(aid)
         title = it.get("title", "")
@@ -2510,14 +2897,22 @@ class App(tk.Tk):
         prefix = "☑ " if checked else ""
         if getattr(self, "search_mode", False):
             prefix = ("★ " if self._is_fav(aid) else "☆ ") + prefix
-        cell["name"].configure(text=prefix + title,
-                               fg="#8c8c8c" if done else "#333333")
+        cell["name"].configure(text=prefix + title, bg=p["surface"],
+                               fg=p["muted"] if done else p["text"])
+        cell["frame"].configure(bg=p["surface"])
+        cell["box"].configure(bg=p["surface2"])
+        cell["img"].configure(bg=p["surface2"])
+        star = cell.get("star")
+        if star is not None:
+            fav = self._is_fav(aid)
+            star.configure(text="★" if fav else "☆", bg=p["surface2"],
+                           fg=p["accent"] if fav else p["muted"])
         if checked:
-            border = "#7fb98f"                       # 已勾选：绿框
+            border = p["success"]                       # 已勾选：绿框
         elif aid == getattr(self, "detail_aid", ""):
-            border = "#8fb6e0"                       # 当前详情：蓝框
+            border = p["accent"]                        # 当前详情：强调色框
         else:
-            border = "#ffffff"
+            border = p["surface"]
         cell["frame"].configure(highlightbackground=border)
         photo = self._thumb_cache.get(aid)
         if photo is not None:
@@ -2573,7 +2968,11 @@ class App(tk.Tk):
         except Exception:
             return
         im.thumbnail(THUMB_SIZE)
-        canvas_img = Image.new("RGB", THUMB_SIZE, (242, 242, 242))
+        try:
+            _rgb = tuple(c // 256 for c in self.winfo_rgb(self.palette["surface2"]))
+        except Exception:
+            _rgb = (242, 242, 242)
+        canvas_img = Image.new("RGB", THUMB_SIZE, _rgb)
         canvas_img.paste(im, ((THUMB_SIZE[0] - im.width) // 2, (THUMB_SIZE[1] - im.height) // 2))
         try:
             self._thumb_cache[aid] = ImageTk.PhotoImage(canvas_img)
@@ -2708,64 +3107,203 @@ class App(tk.Tk):
         self._settings_win = win
         win.title("设置")
         win.transient(self)
-        win.resizable(False, False)
+        win.geometry("780x540")
+        win.minsize(740, 500)
+        win.configure(bg=self.palette["bg"])
+        win.bind("<Escape>", lambda e: win.destroy())
 
-        body = ttk.Frame(win, padding=16)
-        body.pack(fill="both", expand=True)
+        wrap = ttk.Frame(win, style="TFrame", padding=(14, 14))
+        wrap.pack(fill="both", expand=True)
+        footer = ttk.Frame(wrap, style="TFrame")
+        footer.pack(side="bottom", fill="x", pady=(12, 0))
 
-        ttk.Label(body, text="下载目录").grid(row=0, column=0, sticky="e", padx=(0, 8), pady=6)
+        side = ttk.Frame(wrap, style="Side.TFrame", width=150, padding=(8, 10))
+        side.pack(side="left", fill="y")
+        side.pack_propagate(False)
+        ttk.Label(side, text="设置", style="SideHead.TLabel").pack(anchor="w", padx=6, pady=(0, 8))
+        content = ttk.Frame(wrap, style="TFrame")
+        content.pack(side="left", fill="both", expand=True, padx=(16, 0))
+
         out_var = tk.StringVar(value=self.cfg.get("out_dir", ""))
-        ttk.Entry(body, textvariable=out_var, width=46).grid(row=0, column=1, sticky="w", pady=6)
+        suffix_labels = [s[0] for s in SUFFIX_CHOICES]
+        cur = next((s[0] for s in SUFFIX_CHOICES if s[1] == self.cfg.get("suffix", ".png")), suffix_labels[0])
+        suffix_var = tk.StringVar(value=cur)
+        workers_var = tk.StringVar(value=str(self.cfg.get("album_workers", 4)))
+        images_var = tk.StringVar(value=str(self.cfg.get("image_threads", 64)))
+        photos_var = tk.StringVar(value=str(self.cfg.get("photo_threads", 8)))
+        skip_var = tk.BooleanVar(value=bool(self.cfg.get("skip_exist", True)))
+        theme_var = tk.StringVar(value=self.cfg.get("theme") or "light")
+
+        pages = {}
+        nav_btns = {}
+
+        def make_page(key, title, sub):
+            pg = ttk.Frame(content, style="TFrame")
+            ttk.Label(pg, text=title, style="H1.TLabel").pack(anchor="w")
+            ttk.Label(pg, text=sub, style="Sub.TLabel").pack(anchor="w", pady=(2, 14))
+            pages[key] = pg
+
+        def show(key):
+            for k, pg in pages.items():
+                if k == key:
+                    pg.pack(fill="both", expand=True)
+                else:
+                    pg.pack_forget()
+            for k, b in nav_btns.items():
+                b.configure(style="NavActive.TButton" if k == key else "Nav.TButton")
+
+        make_page("general", "常规", "下载目录与图片格式")
+        make_page("download", "下载", "并发与跳过策略（越大越快，也越容易被限流）")
+        make_page("appear", "外观", "主题会立即应用到整个界面")
+        make_page("data", "数据", "下载记录与封面缓存的存放位置")
+
+        # ---- 常规
+        pg = pages["general"]
+        form = ttk.Frame(pg, style="TFrame")
+        form.pack(fill="x")
+        form.columnconfigure(1, weight=1)
+        ttk.Label(form, text="下载目录", style="Sub.TLabel").grid(row=0, column=0, sticky="w", pady=8)
+        ttk.Entry(form, textvariable=out_var, width=40).grid(row=0, column=1, sticky="we", padx=(10, 6), pady=8)
 
         def pick():
             d = filedialog.askdirectory(title="选择下载目录", initialdir=out_var.get() or app_dir())
             if d:
                 out_var.set(d)
 
-        ttk.Button(body, text="浏览…", width=8, command=pick).grid(row=0, column=2, padx=(6, 0), pady=6)
+        ttk.Button(form, text="浏览…", style="Tool.TButton", command=pick).grid(row=0, column=2, pady=8)
+        ttk.Label(form, text="图片格式", style="Sub.TLabel").grid(row=1, column=0, sticky="w", pady=8)
+        ttk.Combobox(form, textvariable=suffix_var, values=suffix_labels, state="readonly",
+                     width=30).grid(row=1, column=1, sticky="w", padx=(10, 6), pady=8)
+        ttk.Checkbutton(form, text="跳过已下载的漫画（目录里已有图片就跳过）", variable=skip_var).grid(
+            row=2, column=0, columnspan=3, sticky="w", pady=(10, 0))
 
-        ttk.Label(body, text="图片格式").grid(row=1, column=0, sticky="e", padx=(0, 8), pady=6)
-        suffix_labels = [s[0] for s in SUFFIX_CHOICES]
-        cur = next((s[0] for s in SUFFIX_CHOICES if s[1] == self.cfg.get("suffix", ".png")), suffix_labels[0])
-        suffix_var = tk.StringVar(value=cur)
-        ttk.Combobox(body, textvariable=suffix_var, values=suffix_labels, state="readonly",
-                     width=26).grid(row=1, column=1, sticky="w", pady=6)
+        # ---- 下载
+        pg = pages["download"]
+        form2 = ttk.Frame(pg, style="TFrame")
+        form2.pack(fill="x")
+        rows = [
+            ("同时下载部数", workers_var, 1, 8, 1, "1-8，网络差时调小"),
+            ("每部图片并发", images_var, 8, 128, 4, "单部内部并行下载的图片数，速度主要看它"),
+            ("每部章节并发", photos_var, 1, 16, 1, "单本多章节的并行数"),
+        ]
+        for r, (label, var, lo, hi, inc, hint) in enumerate(rows):
+            ttk.Label(form2, text=label, style="Sub.TLabel").grid(row=r, column=0, sticky="w", pady=8)
+            ttk.Spinbox(form2, from_=lo, to=hi, increment=inc, textvariable=var,
+                        width=10).grid(row=r, column=1, sticky="w", padx=(10, 10), pady=8)
+            ttk.Label(form2, text=hint, style="Sub.TLabel").grid(row=r, column=2, sticky="w", pady=8)
+        ttk.Label(pg, text="提示：默认每部 64 并发；若日志里大量失败重试，把它降到 32-48 更稳。",
+                  style="Sub.TLabel", wraplength=520, justify="left").pack(anchor="w", pady=(10, 0))
 
-        ttk.Label(body, text="同时下载部数").grid(row=2, column=0, sticky="e", padx=(0, 8), pady=6)
-        workers_var = tk.StringVar(value=str(self.cfg.get("album_workers", 4)))
-        ttk.Spinbox(body, from_=1, to=8, textvariable=workers_var, width=8).grid(row=2, column=1, sticky="w", pady=6)
-        ttk.Label(body, text="1-8，网络差时调小", style="Sub.TLabel").grid(row=2, column=2, sticky="w", padx=(6, 0))
+        # ---- 外观
+        pg = pages["appear"]
+        cards_row = ttk.Frame(pg, style="TFrame")
+        cards_row.pack(anchor="w")
+        theme_cards = {}
 
-        ttk.Label(body, text="每部图片并发").grid(row=3, column=0, sticky="e", padx=(0, 8), pady=6)
-        images_var = tk.StringVar(value=str(self.cfg.get("image_threads", 64)))
-        ttk.Spinbox(body, from_=8, to=128, increment=4, textvariable=images_var, width=8).grid(
-            row=3, column=1, sticky="w", pady=6)
-        ttk.Label(body, text="单部内部并行下载的图片数", style="Sub.TLabel").grid(
-            row=3, column=2, sticky="w", padx=(6, 0))
+        def refresh_cards():
+            cur_t = theme_var.get()
+            for k, card in theme_cards.items():
+                sel = (k == cur_t)
+                card.configure(highlightbackground=self.palette["accent"] if sel else self.palette["border"],
+                               highlightthickness=2 if sel else 1)
+                card._chk.configure(text="✓ 当前" if sel else "选择")
 
-        ttk.Label(body, text="每部章节并发").grid(row=4, column=0, sticky="e", padx=(0, 8), pady=6)
-        photos_var = tk.StringVar(value=str(self.cfg.get("photo_threads", 8)))
-        ttk.Spinbox(body, from_=1, to=16, textvariable=photos_var, width=8).grid(row=4, column=1, sticky="w", pady=6)
-        ttk.Label(body, text="单本多章节的并行数", style="Sub.TLabel").grid(row=4, column=2, sticky="w", padx=(6, 0))
+        def pick_theme(k):
+            theme_var.set(k)
+            refresh_cards()
 
-        skip_var = tk.BooleanVar(value=bool(self.cfg.get("skip_exist", True)))
-        ttk.Checkbutton(body, text="跳过已下载的漫画（目录里已有图片就跳过）",
-                        variable=skip_var).grid(row=5, column=1, columnspan=2, sticky="w", pady=(8, 0))
+        for k in THEME_ORDER:
+            t = THEMES[k]
+            card = tk.Frame(cards_row, bg=t["surface"], highlightthickness=1,
+                            highlightbackground=t["border"], padx=12, pady=10, cursor="hand2",
+                            width=200, height=190)
+            card.pack(side="left", padx=(0, 10))
+            card.pack_propagate(False)
+            w_name = tk.Label(card, text=THEME_LABELS[k], bg=t["surface"], fg=t["text"], font=FONT_BOLD)
+            w_name.pack(anchor="w")
+            sw = tk.Frame(card, bg=t["surface"])
+            sw.pack(anchor="w", pady=(8, 6))
+            for c in ("bg", "surface2", "accent", "selected_bg"):
+                tk.Frame(sw, bg=t[c], width=26, height=18, highlightthickness=1,
+                         highlightbackground=t["border"]).pack(side="left", padx=(0, 4))
+            w_desc = tk.Label(card, text=THEME_DESCS[k], bg=t["surface"], fg=t["muted"],
+                              wraplength=170, justify="left", font=FONT_SMALL)
+            w_desc.pack(anchor="w")
+            chk = tk.Label(card, text="选择", bg=t["surface"], fg=t["accent"], font=FONT_SMALL)
+            chk.pack(anchor="w", pady=(10, 0))
+            card._chk = chk
+            for w in (card, w_name, sw, w_desc, chk):
+                w.bind("<Button-1>", lambda e, kk=k: pick_theme(kk))
+            for sub in sw.winfo_children():
+                sub.bind("<Button-1>", lambda e, kk=k: pick_theme(kk))
+            theme_cards[k] = card
+        refresh_cards()
+        ttk.Label(pg, text="切换主题会同时更新窗口、列表、宫格、侧栏、弹窗与菜单的颜色。",
+                  style="Sub.TLabel").pack(anchor="w", pady=(16, 0))
 
-        note = ("提示：速度快慢主要看「每部图片并发」，默认 64；"
-                "若日志里大量失败重试，把它降到 32-48 更稳。")
-        ttk.Label(body, text=note, style="Sub.TLabel", wraplength=520, justify="left").grid(
-            row=6, column=0, columnspan=3, sticky="w", pady=(10, 0))
+        # ---- 数据
+        pg = pages["data"]
+        ttk.Label(pg, text=f"下载记录：{records_path()}", style="Sub.TLabel",
+                  wraplength=520, justify="left").pack(anchor="w", pady=(0, 6))
+        ttk.Label(pg, text=f"封面缓存：{covers_dir()}", style="Sub.TLabel",
+                  wraplength=520, justify="left").pack(anchor="w", pady=(0, 12))
 
-        btns = ttk.Frame(body)
-        btns.grid(row=7, column=0, columnspan=3, sticky="e", pady=(14, 0))
+        def open_path(path):
+            try:
+                os.makedirs(path, exist_ok=True)
+                os.startfile(path)
+            except Exception as exc:
+                messagebox.showinfo("提示", f"打开失败：{exc}", parent=win)
 
+        btns2 = ttk.Frame(pg, style="TFrame")
+        btns2.pack(anchor="w")
+        ttk.Button(btns2, text="打开下载目录", style="Tool.TButton",
+                   command=lambda: open_path(self.cfg.get("out_dir") or "")).pack(side="left")
+        ttk.Button(btns2, text="打开记录所在目录", style="Tool.TButton",
+                   command=lambda: open_path(os.path.dirname(records_path()))).pack(side="left", padx=(6, 0))
+        ttk.Button(btns2, text="打开封面缓存", style="Tool.TButton",
+                   command=lambda: open_path(covers_dir())).pack(side="left", padx=(6, 0))
+
+        def clear_covers():
+            import glob
+            files = glob.glob(os.path.join(covers_dir(), "*"))
+            if not files:
+                messagebox.showinfo("提示", "封面缓存已经是空的", parent=win)
+                return
+            if not messagebox.askyesno("清理封面缓存",
+                                       f"将删除 {len(files)} 个缓存文件（不影响已下载的漫画），继续吗？",
+                                       parent=win):
+                return
+            n = 0
+            for f in files:
+                try:
+                    os.remove(f)
+                    n += 1
+                except Exception:
+                    pass
+            self._thumb_cache = {}
+            self.log(f"已清理封面缓存 {n} 个文件")
+            messagebox.showinfo("提示", f"已清理 {n} 个封面缓存文件", parent=win)
+
+        ttk.Button(pg, text="清理封面缓存", style="Tool.TButton", command=clear_covers).pack(
+            anchor="w", pady=(14, 0))
+
+        # ---- 左侧导航
+        specs = [("general", "常规"), ("download", "下载"), ("appear", "外观"), ("data", "数据")]
+        for key, label in specs:
+            b = ttk.Button(side, text=label, style="Nav.TButton",
+                           command=lambda k=key: show(k))
+            b.pack(fill="x", pady=1)
+            nav_btns[key] = b
+
+        # ---- 底部按钮
         def save():
             try:
                 workers = max(1, min(8, int(workers_var.get())))
                 images = max(4, min(128, int(images_var.get())))
                 photos = max(1, min(16, int(photos_var.get())))
             except Exception:
+                show("download")
                 messagebox.showinfo("提示", "并发数请填写数字", parent=win)
                 return
             suffix = dict((s[0], s[1]) for s in SUFFIX_CHOICES).get(suffix_var.get(), ".png")
@@ -2776,14 +3314,22 @@ class App(tk.Tk):
                 "image_threads": images,
                 "photo_threads": photos,
                 "skip_exist": bool(skip_var.get()),
+                "theme": theme_var.get() if theme_var.get() in THEMES else "light",
             })
             save_config(self.cfg)
             self._update_out_label()
-            self.log(f"设置已保存：部数并发 {workers}，图片并发 {images}，章节并发 {photos}，格式 {suffix or '原格式'}")
+            self.log(f"设置已保存：部数并发 {workers}，图片并发 {images}，章节并发 {photos}，"
+                     f"格式 {suffix or '原格式'}，主题 {THEME_LABELS.get(self.cfg['theme'], self.cfg['theme'])}")
+            self._apply_theme(self.cfg.get("theme"), save=False)
             win.destroy()
 
-        ttk.Button(btns, text="取消", width=8, command=win.destroy).pack(side="right", padx=(6, 0))
-        ttk.Button(btns, text="保存", width=8, style="Accent.TButton", command=save).pack(side="right")
+        ttk.Button(footer, text="取消", style="Tool.TButton", command=win.destroy).pack(
+            side="right", padx=(6, 0))
+        ttk.Button(footer, text="保存", style="Accent.TButton", command=save).pack(side="right")
+
+        self._settings_show = show
+        show("general")
+        win.grab_set()
 
     # ---------------------------------------------------------- 下载记录
     def open_records(self):
@@ -2794,15 +3340,19 @@ class App(tk.Tk):
 
         win = tk.Toplevel(self)
         win.title("下载记录")
-        win.geometry("900x600")
-        win.minsize(760, 420)
+        win.geometry("920x620")
+        win.minsize(780, 440)
         win.transient(self)
+        win.configure(bg=self.palette["bg"])
         self._records_win = win
 
-        wrap = ttk.Frame(win, padding=12)
+        wrap = ttk.Frame(win, padding=(16, 14))
         wrap.pack(fill="both", expand=True)
 
-        ttk.Label(wrap, text=f"下载记录：{records_path()}", style="Sub.TLabel").pack(anchor="w")
+        head = ttk.Frame(wrap, style="TFrame")
+        head.pack(fill="x", pady=(0, 10))
+        ttk.Label(head, text="下载记录", style="H1.TLabel").pack(side="left")
+        ttk.Label(head, text=f"{records_path()}", style="Sub.TLabel").pack(side="left", padx=(12, 0), pady=(4, 0))
 
         bar = ttk.Frame(wrap)
         bar.pack(fill="x", pady=(8, 6))
@@ -2811,9 +3361,10 @@ class App(tk.Tk):
         e = ttk.Entry(bar, textvariable=self.rec_entry_var, width=30)
         e.pack(side="left", padx=(6, 6))
         e.bind("<Return>", lambda _e: self.records_add_manual())
-        ttk.Button(bar, text="添加", width=6, command=self.records_add_manual).pack(side="left")
+        ttk.Button(bar, text="添加", width=6, style="Tool.TButton",
+                   command=self.records_add_manual).pack(side="left")
         ttk.Label(bar, text="（序号 3,12,40-45 或相册ID）", style="Sub.TLabel").pack(side="left", padx=(6, 0))
-        ttk.Button(bar, text="添加主列表勾选项", width=16,
+        ttk.Button(bar, text="添加主列表勾选项", width=16, style="Tool.TButton",
                    command=self.records_add_checked).pack(side="right")
 
         cols = ("id", "title", "chapters", "images", "ts", "dir")
@@ -2829,11 +3380,16 @@ class App(tk.Tk):
         bottom.pack(side="bottom", fill="x", pady=(8, 0))
         self.rec_count = ttk.Label(bottom, text="", style="Sub.TLabel")
         self.rec_count.pack(side="left")
-        ttk.Button(bottom, text="关闭", width=7, command=win.destroy).pack(side="right")
-        ttk.Button(bottom, text="清空全部", width=9, command=self.records_clear).pack(side="right", padx=(6, 0))
-        ttk.Button(bottom, text="删除选中", width=9, command=self.records_delete).pack(side="right", padx=(6, 0))
-        ttk.Button(bottom, text="导入…", width=7, command=self.records_import).pack(side="right", padx=(6, 0))
-        ttk.Button(bottom, text="导出…", width=7, command=self.records_export).pack(side="right", padx=(6, 0))
+        ttk.Button(bottom, text="关闭", width=7, style="Tool.TButton",
+                   command=win.destroy).pack(side="right")
+        ttk.Button(bottom, text="清空全部", width=9, style="Tool.TButton",
+                   command=self.records_clear).pack(side="right", padx=(6, 0))
+        ttk.Button(bottom, text="删除选中", width=9, style="Tool.TButton",
+                   command=self.records_delete).pack(side="right", padx=(6, 0))
+        ttk.Button(bottom, text="导入…", width=7, style="Tool.TButton",
+                   command=self.records_import).pack(side="right", padx=(6, 0))
+        ttk.Button(bottom, text="导出…", width=7, style="Accent.TButton",
+                   command=self.records_export).pack(side="right", padx=(6, 0))
 
         hsb = ttk.Scrollbar(wrap, orient="horizontal", command=self.rec_tree.xview)
         hsb.pack(side="bottom", fill="x", pady=(4, 0))
@@ -3351,12 +3907,17 @@ class App(tk.Tk):
         only_new = bool(self.only_new.get())
         search_mode = bool(getattr(self, "search_mode", False))
         items = self._current_items()
+        nav = getattr(self, "nav_key", "all")
         view = []
         for idx, it in enumerate(items, 1):
             if cat and cat != CATEGORY_ALL and it.get("category") != cat:
                 continue
             aid = it["album_id"]
             if only_new and self._is_done(aid):
+                continue
+            if nav == "new" and self._is_done(aid):
+                continue
+            if nav == "done" and not self._is_done(aid):
                 continue
             if kw and not search_mode:
                 blob = f"{idx}\t{aid}\t{it.get('title', '')}\t{it.get('author', '')}".lower()
@@ -3382,6 +3943,21 @@ class App(tk.Tk):
                              values=(f"{mark} {idx}", aid, title, it.get("author", ""),
                                      it.get("category", ""), fav, "已下载" if done else ""),
                              tags=tuple(tags))
+        if not view:
+            if search_mode:
+                msg = "没有找到匹配的漫画\n换个关键词或翻页试试"
+            elif nav == "new":
+                msg = "当前没有未下载的漫画"
+            elif nav == "done":
+                msg = "还没有已下载的漫画"
+            elif kw:
+                msg = "没有匹配的漫画"
+            else:
+                msg = "收藏夹还是空的\n点右上角「刷新收藏」同步你的收藏"
+            self.empty_label.configure(text=msg)
+            self.empty_label.place(relx=0.5, rely=0.42, anchor="center")
+        else:
+            self.empty_label.place_forget()
         if self.grid_var.get():
             self.grid_canvas.update_idletasks()
             self._grid_layout()
@@ -3389,17 +3965,37 @@ class App(tk.Tk):
 
     def _update_counts(self):
         items = self._current_items()
+        total = len(items)
         done = sum(1 for it in items if self._is_done(it["album_id"]))
+        nav = getattr(self, "nav_key", "all")
         if getattr(self, "search_mode", False):
             pages = max(1, int(getattr(self, "search_pages", 1) or 1))
             text = (f"搜索「{self.search_keyword}」第 {self.search_page_no}/{pages} 页 · "
                     f"共 {self.search_total} 条 · 显示 {len(self.view_items)} · "
                     f"已勾选 {len(self.checked)} 部")
         else:
-            text = (f"显示 {len(self.view_items)} / 共 {len(items)} 部 · "
+            text = (f"显示 {len(self.view_items)} / 共 {total} 部 · "
                     f"已下载 {done} · 已勾选 {len(self.checked)} 部")
         self.count_label.configure(text=text)
         self.dl_btn.configure(text=f"下载所选({len(self.checked)})" if self.checked else "下载所选")
+        title = {"all": "全部收藏", "new": "未下载", "done": "已下载"}.get(nav, "全部收藏")
+        if getattr(self, "search_mode", False):
+            title = "搜索结果"
+        try:
+            self.header_title.configure(text=title)
+        except Exception:
+            pass
+        btns = getattr(self, "_nav_btns", {})
+        for key, label in (("all", "全部收藏"), ("new", "未下载"), ("done", "已下载")):
+            b = btns.get(key)
+            if b is None:
+                continue
+            n = total if key == "all" else (done if key == "done" else total - done)
+            try:
+                b.configure(text=f"{label}   {n}")
+            except Exception:
+                pass
+        self._refresh_cat_nav()
 
     def _on_tree_click(self, event):
         if self.tree.identify("region", event.x, event.y) != "cell":

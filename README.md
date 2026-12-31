@@ -10,12 +10,14 @@
 
 ## 下载
 
-- 最新版：[Releases](https://github.com/waiseset/jmcomic-downloader/releases/latest) 里的 `JMComicDownloader_v1.3.8.zip`（exe + 使用说明 + 截图）
+- 最新版：[Releases](https://github.com/waiseset/jmcomic-downloader/releases/latest) 里的 `JMComicDownloader_v1.3.9.zip`（exe + 使用说明 + 截图）
 - 只要程序本体：同页面的 `JMComicDownloader.exe`，单文件免安装
 - Windows 10/11，无需 Python 环境
 
 ## 功能
 
+- **三套主题**：柔光 / 石墨 / 苔绿，顶栏按钮或 设置 → 外观 切换，立即应用到列表、宫格、侧栏、弹窗与菜单
+- **三栏界面**：顶栏搜索 + 左侧资料库导航（全部 / 未下载 / 已下载 / 分类）+ 主内容区，空列表带引导文案
 - **收藏全量拉取**：多轮扫描补漏，专治 JM 镜像分页抖动（同一部出现两页、整页重复、接口 `total` 滞后），并在日志里报告 `total / got / passes / failed_pages`
 - **全网搜索 + 收藏管理**：输入关键词回车 / 点「搜全网」搜索全站（含未收藏）；结果里 ★/☆ 显示收藏状态，点「收藏」列或右键即可收藏 / 取消收藏（支持多选批量切换）；「返回收藏」回到自己的列表
 - **两种视图**：列表（搜索 / 分类 / 状态列）与封面宫格（封面 + 名称，可调列数），同一份勾选状态互通
@@ -36,9 +38,13 @@
 | --- | --- |
 | ![详情](docs/screenshots/detail.png) | ![记录](docs/screenshots/records.png) |
 
-| 设置 | 排序 |
+| 设置 | 外观主题 |
 | --- | --- |
-| ![设置](docs/screenshots/settings.png) | ![排序](docs/screenshots/sort.png) |
+| ![设置](docs/screenshots/settings.png) | ![外观](docs/screenshots/appear.png) |
+
+| 石墨（暗色） | 苔绿 |
+| --- | --- |
+| ![石墨](docs/screenshots/dark.png) | ![苔绿](docs/screenshots/moss.png) |
 
 ## 使用
 

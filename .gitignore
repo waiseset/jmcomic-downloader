@@ -3,8 +3,14 @@ config.json
 selftest_cred.json
 records.json
 fav_cache_*.json
+reader_progress.json
+liked_albums.json
 crash.log
 *.log
+# ---- 参考项目（仅本地阅读，不入库） ----
+参考项目/
+使用说明.txt
+shots_web/
 
 # ---- 下载产物 ----
 downloads/

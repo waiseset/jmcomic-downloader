@@ -585,3 +585,98 @@ body.logged-out .tb-center { visibility: hidden; }
 body.logged-out #searchbox { display: none !important; }
 .acc-bar { height: 4px; border-radius: 2px; background: var(--border); overflow: hidden; margin: 3px 0 1px; }
 .acc-bar i { display: block; height: 100%; width: 0; border-radius: 2px; background: var(--accent); transition: width .25s; }
+
+/* ============================================================
+   v1.6.0：上下滑动观看、观看进度、点赞/评论、下载记录页
+   ============================================================ */
+/* 层级：详情在记录弹窗之上，观看在最上层 */
+.detail { z-index: 70; }
+#drawerMask { z-index: 65; }
+.watch { z-index: 80; }
+
+/* 观看顶栏点赞 */
+.watch-like { height: 30px; padding: 0 10px; border-radius: 8px; background: #1A1C20; color: #E6E8EC;
+  border: 1px solid #2A2D33; display: inline-flex; align-items: center; gap: 5px; font-size: 12px; }
+.watch-like:hover { background: #23262B; }
+.watch-like.on { background: #2C3A52; border-color: #3E5A86; color: #BFD5FF; }
+.watch-like svg { width: 15px; height: 15px; }
+.watch-likes { font-size: 12px; color: #9AA0A8; font-variant-numeric: tabular-nums; }
+.watch-top .icon-btn { color: #A7ACB4; }
+
+/* 上下滑动阅读容器 */
+.watch-body { display: block; overflow: hidden; }
+.watch-scroll { position: absolute; inset: 0; overflow-y: auto; overflow-x: hidden; padding: 0 0 56px;
+  overscroll-behavior: contain; }
+.watch-scroll::-webkit-scrollbar { width: 10px; }
+.watch-scroll::-webkit-scrollbar-track { background: #0F1012; }
+.watch-scroll::-webkit-scrollbar-thumb { background: #34383F; border-radius: 8px; border: 2px solid #0F1012; }
+.wpage { position: relative; width: 100%; max-width: 1000px; margin: 0 auto 8px; min-height: 62vh;
+  display: flex; align-items: center; justify-content: center; background: #101114; overflow: hidden; }
+.wpage.has-img { min-height: 0; background: transparent; }
+.wpage img { display: none; width: 100%; height: auto; max-width: 100%; user-select: none;
+  -webkit-user-drag: none; }
+.wpage.has-img img { display: block; }
+.wpage .wspin { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; }
+.wpage.has-img .wspin { display: none; }
+.wpage .wspin .spinner { position: static; border-color: #34383F; border-top-color: #E8EAEE; }
+.wpage.err { color: #9AA0A8; font-size: 13px; flex-direction: column; gap: 8px; }
+.watch-body .wnav { z-index: 3; }
+.watch-end { height: 46px; flex: none; display: flex; align-items: center; justify-content: center; gap: 14px;
+  background: #121316; border-top: 1px solid #1E2025; font-size: 12.5px; color: #9AA0A8; }
+.watch-end .btn { height: 30px; }
+.watch-end.hidden { display: none !important; }
+
+/* 详情：继续观看 / 点赞 / 评论 */
+.continue-bar { display: flex; align-items: center; gap: 10px; margin: 0 0 12px; padding: 9px 11px;
+  border-radius: 12px; background: var(--blue-soft); border: 1px solid var(--border); cursor: pointer; }
+.continue-bar:hover { border-color: var(--blue); }
+.cb-ico { width: 28px; height: 28px; border-radius: 50%; background: var(--blue); color: #fff; flex: none;
+  display: flex; align-items: center; justify-content: center; }
+.cb-ico svg { width: 13px; height: 13px; }
+.cb-text { flex: 1; min-width: 0; }
+.cb-t { font-size: 12.5px; font-weight: 600; color: var(--text); }
+.cb-s { font-size: 11.5px; color: var(--muted); margin-top: 2px; }
+.cb-go { font-size: 12px; color: var(--blue); flex: none; }
+.btn.liked { color: var(--red); border-color: var(--red); background: var(--red-soft); }
+.detail-comments { margin: 6px 0 10px; border-top: 1px solid var(--border); padding-top: 10px; }
+.dc-head { display: flex; align-items: center; justify-content: space-between; font-size: 12.5px;
+  font-weight: 600; margin-bottom: 6px; }
+.dc-head .sub { font-weight: 400; font-size: 11.5px; color: var(--muted); }
+.dc-item { padding: 9px 0; border-bottom: 1px dashed var(--border); }
+.dc-top { display: flex; align-items: center; gap: 6px; font-size: 11.5px; color: var(--muted); }
+.dc-user { font-weight: 600; color: var(--text); }
+.dc-level { font-size: 10px; padding: 1px 5px; border-radius: 5px; background: var(--card-2); color: var(--muted); }
+.dc-time { margin-left: auto; color: var(--faint); }
+.dc-body { margin-top: 4px; font-size: 12.5px; line-height: 1.6; white-space: pre-wrap;
+  word-break: break-word; user-select: text; color: var(--text); }
+.dc-reply { margin: 6px 0 0 10px; padding: 5px 8px; border-left: 2px solid var(--border);
+  background: var(--card-2); border-radius: 0 6px 6px 0; font-size: 11.5px; line-height: 1.55; }
+.dc-reply b { font-weight: 600; }
+.dc-reply .dc-body { font-size: 11.5px; margin-top: 2px; }
+.dc-likes { font-size: 11px; color: var(--faint); margin-top: 3px; }
+.dc-more { margin-top: 10px; width: 100%; justify-content: center; }
+.dc-empty { color: var(--muted); font-size: 12px; padding: 12px 0; }
+
+/* 下载记录页：搜索 + 封面 */
+.rec-top { flex-wrap: wrap; }
+.rec-top input { flex: 0 1 280px; }
+.rec-search-wrap { position: relative; display: flex; align-items: center; flex: 1 1 240px; min-width: 200px; }
+.rec-search-wrap svg { position: absolute; left: 9px; width: 14px; height: 14px; color: var(--faint);
+  pointer-events: none; }
+.rec-top .rec-search-wrap input { flex: 1 1 auto; width: 100%; padding-left: 28px; }
+.rec-table { min-width: 960px; }
+.rec-table td.cov { width: 66px; padding-top: 6px; padding-bottom: 6px; }
+.rec-cov { width: 46px; height: 62px; border-radius: 7px; overflow: hidden; background: var(--card-2);
+  display: flex; align-items: center; justify-content: center; color: var(--faint); font-size: 10px;
+  border: 1px solid var(--border); }
+.rec-cov img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.rec-table tbody tr.rec-row { cursor: default; }
+.rec-table tbody tr.rec-row:hover td { background: var(--hover); }
+.rec-table td.ttl { cursor: pointer; }
+.rec-table td.ttl:hover { color: var(--blue); }
+
+/* 下载记录表列对齐（v1.6.0） */
+.rec-table th { white-space: nowrap; }
+.rec-table td.id { white-space: nowrap; }
+.rec-table td:nth-child(4), .rec-table td:nth-child(5) { white-space: nowrap; text-align: center; }
+.rec-table td:nth-child(6) { white-space: nowrap; color: var(--muted); font-variant-numeric: tabular-nums; }

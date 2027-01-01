@@ -79,6 +79,11 @@ const S = {
   searchTime: 'a',
   searchCat: '0',
   searchOrder: 'mr',
+  progress: {},
+  comments: {},
+  commentsOpen: {},
+  recCovers: {},
+  recKeyword: '',
 };
 
 /* ---------------------------------------------------------------- 基础工具 */
@@ -669,11 +674,12 @@ async function openDetail(aid) {
   S.detailAid = aid;
   S.detailSeq++;
   const seq = S.detailSeq;
-  const base = findItem(aid) || { aid, title: aid };
+  const rec = (S.records || []).find((x) => String(x.id) === String(aid));
+  const base = findItem(aid) || (rec ? { aid, title: rec.title || aid, downloaded: true } : { aid, title: aid });
   S.detail = {
     id: aid, name: base.title || aid, authors: base.author || '', tags: '', pages: '',
     episodes: '', pub: '', updated: '', likes: '', views: '', comments: '', desc: '',
-    is_fav: !!base.is_fav, downloaded: !!base.downloaded, dir: '',
+    is_fav: !!base.is_fav, downloaded: !!base.downloaded, dir: '', liked: false, progress: null,
   };
   $('#detailBody').innerHTML = `<div class="detail-loading"><span class="spinner"></span>正在加载详情…</div>`;
   $('#detail').classList.add('open');
@@ -682,7 +688,14 @@ async function openDetail(aid) {
   let r;
   try { r = await api().detail(aid); } catch (e) { r = { ok: false, error: String(e) }; }
   if (seq !== S.detailSeq) return;
-  if (r && r.ok) S.detail = r.detail; else S.detail.error = (r && r.error) || '加载失败';
+  if (r && r.ok) {
+    S.detail = r.detail;
+    S.detail.progress = r.progress || S.progress[aid] || null;
+    if (r.progress) S.progress[aid] = r.progress;
+  } else {
+    S.detail.error = (r && r.error) || '加载失败';
+    S.detail.progress = S.progress[aid] || null;
+  }
   renderDetail();
   // 封面
   api().cover(aid).then((cr) => {
@@ -692,9 +705,105 @@ async function openDetail(aid) {
   }).catch(() => {});
 }
 
+function fmtTs(ts) {
+  const n = Number(ts) || 0;
+  if (!n) return '';
+  const d = new Date(n * 1000);
+  if (isNaN(d.getTime())) return '';
+  const p = (x) => String(x).padStart(2, '0');
+  return `${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+}
+
+function commentHtml(c) {
+  const reps = (c.replies || []).map((r) => `<div class="dc-reply"><b>${esc(r.user || r.username || '')}</b><div class="dc-body">${esc(r.content || '')}</div></div>`).join('');
+  return `<div class="dc-item">
+    <div class="dc-top"><span class="dc-user">${esc(c.user || c.username || '匿名')}</span>${c.level ? `<span class="dc-level">${esc(c.level)}</span>` : ''}<span class="dc-time">${esc(c.time || '')}</span></div>
+    <div class="dc-body">${esc(c.content || '')}</div>
+    ${(c.likes && String(c.likes) !== '0') ? `<div class="dc-likes">赞 ${esc(c.likes)}</div>` : ''}
+    ${reps}
+  </div>`;
+}
+
+function renderDetailComments(scroll) {
+  const d = S.detail;
+  const box = $('#dComments');
+  if (!d || !box) return;
+  const st = S.comments[d.id] || { items: [], page: 0, pages: 1, total: 0, loading: false };
+  let html = `<div class="detail-comments"><div class="dc-head"><span>评论</span><span class="sub">${st.total ? '共 ' + st.total + ' 条' : ''}</span></div>`;
+  if (st.loading && !st.items.length) html += '<div class="dc-empty">正在加载评论…</div>';
+  else if (!st.items.length) html += '<div class="dc-empty">还没有评论</div>';
+  else html += st.items.map(commentHtml).join('');
+  if (st.page < st.pages) html += `<button class="btn dc-more" id="dcMore">加载更多评论（${st.page}/${st.pages}）</button>`;
+  html += '</div>';
+  box.innerHTML = html;
+  if (scroll) box.scrollIntoView({ block: 'start', behavior: 'smooth' });
+}
+
+async function loadComments(aid, page = 1) {
+  const st = S.comments[aid] || { items: [], page: 0, pages: 1, total: 0, loading: false };
+  if (st.loading) return;
+  st.loading = true;
+  S.comments[aid] = st;
+  if (S.detail && String(S.detail.id) === String(aid)) renderDetailComments(false);
+  let r;
+  try { r = await api().comments(aid, page); } catch (e) { r = { ok: false, error: String(e) }; }
+  st.loading = false;
+  if (!r || !r.ok) {
+    toast((r && r.error) || '加载评论失败');
+    if (S.detail && String(S.detail.id) === String(aid)) renderDetailComments(false);
+    return;
+  }
+  st.items = page <= 1 ? (r.items || []) : st.items.concat(r.items || []);
+  st.page = r.page || page;
+  st.pages = r.pages || 1;
+  st.total = r.total || 0;
+  if (S.detail && String(S.detail.id) === String(aid)) renderDetailComments(false);
+}
+
+function viewComments(aid) {
+  S.commentsOpen[aid] = true;
+  const st = S.comments[aid];
+  if (!st || !st.items || !st.items.length) {
+    S.comments[aid] = { items: [], page: 0, pages: 1, total: 0, loading: false };
+    loadComments(aid, 1).then(() => {
+      const box = $('#dComments');
+      if (box) box.scrollIntoView({ block: 'start', behavior: 'smooth' });
+    });
+  }
+  renderDetailComments(true);
+}
+
+function updateDetailLike() {
+  const d = S.detail;
+  if (!d) return;
+  const btn = $('#dLikeBtn');
+  if (!btn) return;
+  btn.classList.toggle('liked', !!d.liked);
+  const n = (d.likes === '' || d.likes == null) ? '' : ' · ' + d.likes;
+  btn.innerHTML = `<svg class="ico"><use href="#i-like"/></svg>${d.liked ? '已点赞' : '点赞'}${n}`;
+}
+
+async function likeDetail(aid) {
+  if (!api()) return;
+  const d = S.detail;
+  if (!d || String(d.id) !== String(aid)) return;
+  if (d.liked) { toast('已经点过赞了'); return; }
+  const btn = $('#dLikeBtn');
+  if (btn) btn.disabled = true;
+  let r;
+  try { r = await api().like(aid); } catch (e) { r = { ok: false, error: String(e) }; }
+  if (btn) btn.disabled = false;
+  if (!r || !r.ok) { toast((r && r.error) || '点赞失败'); return; }
+  d.liked = true;
+  d.likes = (Number(d.likes) || 0) + 1;
+  updateDetailLike();
+  toast('点赞成功');
+}
+
 function renderDetail() {
   const d = S.detail || {};
   const cover = S.covers.get(d.id);
+  const prog = S.progress[d.id] || d.progress || null;
   const meta = [];
   meta.push(['相册ID', esc(d.id || '')]);
   if (d.authors) meta.push(['作者', esc(d.authors)]);
@@ -710,7 +819,18 @@ function renderDetail() {
   if (d.pub) meta.push(['上传日期', esc(d.pub)]);
   meta.push(['状态', `<span class="badge ${d.downloaded ? 'ok' : 'warn'}">${d.downloaded ? '已下载' : '未下载'}</span>`]);
   const tags = String(d.tags || '').split(/[、,，]/).map((s) => s.trim()).filter(Boolean);
-  let html = `<div class="detail-cover"><img id="dCover" alt="" ${cover ? `src="${cover}"` : ''}></div>
+  let html = '';
+  if (prog) {
+    const multi = Number(d.episodes) > 1;
+    const chTxt = multi ? `第 ${(prog.ch | 0) + 1} 话 · ` : '';
+    const tot = prog.total ? ` / ${prog.total} 页` : '';
+    html += `<div class="continue-bar" data-dact="resume" title="继续观看">
+      <div class="cb-ico"><svg class="ico"><use href="#i-play"/></svg></div>
+      <div class="cb-text"><div class="cb-t">继续观看</div>
+      <div class="cb-s">${chTxt}第 ${(prog.page | 0) + 1} 页${tot}${prog.ts ? ' · ' + fmtTs(prog.ts) : ''}</div></div>
+      <div class="cb-go">继续 ›</div></div>`;
+  }
+  html += `<div class="detail-cover"><img id="dCover" alt="" ${cover ? `src="${cover}"` : ''}></div>
     <div class="detail-title">${esc(d.name || d.id || '')}</div>
     <div class="meta">${meta.map(([k, v]) => `<div class="meta-row"><span class="meta-k">${k}</span><span class="meta-v">${v}</span></div>`).join('')}</div>`;
   if (tags.length) {
@@ -718,13 +838,18 @@ function renderDetail() {
   }
   if (d.desc) html += `<div class="desc">${esc(d.desc)}</div>`;
   if (d.error) html += `<div class="desc" style="color:var(--red)">详情加载失败：${esc(d.error)}</div>`;
+  const likeN = (d.likes === '' || d.likes == null) ? '' : ' · ' + d.likes;
   html += `<div class="detail-actions">
       <button class="btn primary" data-dact="download"><svg class="ico"><use href="#i-download"/></svg>下载这部</button>
-      <button class="btn" data-dact="watch"><svg class="ico"><use href="#i-play"/></svg>观看</button>
+      <button class="btn" data-dact="watch"><svg class="ico"><use href="#i-play"/></svg>${prog ? '继续观看' : '观看'}</button>
       <button class="btn" data-dact="fav"><svg class="ico"><use href="#i-star"/></svg>${d.is_fav ? '取消收藏' : '收藏'}</button>
       <button class="btn" data-dact="open"><svg class="ico"><use href="#i-folder"/></svg>打开目录</button>
-    </div>`;
+      <button class="btn ${d.liked ? 'liked' : ''}" data-dact="like" id="dLikeBtn"><svg class="ico"><use href="#i-like"/></svg>${d.liked ? '已点赞' : '点赞'}${likeN}</button>
+      <button class="btn" data-dact="comments" id="dCommentsBtn"><svg class="ico"><use href="#i-comment"/></svg>查看评论${d.comments ? ' · ' + d.comments : ''}</button>
+    </div>
+    <div id="dComments"></div>`;
   $('#detailBody').innerHTML = html;
+  if (S.commentsOpen[d.id]) renderDetailComments(false);
 }
 function updateDetailFav() {
   const d = S.detail;
@@ -943,102 +1068,338 @@ async function startDownload(ids) {
   setStatus(`开始下载 ${ids.length} 部…`);
 }
 
-/* ---------------------------------------------------------------- 观看 */
+/* ---------------------------------------------------------------- 观看（上下滑动） */
 async function openWatch(aid, title) {
   if (!api()) return;
+  if (S.detail && String(S.detail.id) === String(aid)) title = title || S.detail.name;
   const W = {
-    aid, title: title || aid, chapters: [], ch: 0, total: 0,
-    cache: new Map(), pending: new Set(), cur: 0, local: false,
+    aid, title: title || aid, chapters: [], ch: 0, total: 0, local: false,
+    cache: new Map(), pending: new Set(), failed: new Set(), cur: 0, maxLoaded: -1,
+    pumping: false, seq: 0, progressTimer: 0, lastSaved: '', _savedOnce: false,
+    liked: !!(S.detail && String(S.detail.id) === String(aid) && S.detail.liked),
+    likes: (S.detail && String(S.detail.id) === String(aid)) ? S.detail.likes : '',
   };
   S.watch = W;
   $('#watch').classList.remove('hidden');
   $('#watchTitle').textContent = title || aid;
   $('#watchCh').innerHTML = '<option>加载中…</option>';
   $('#watchPage').textContent = '';
-  $('#watchImg').removeAttribute('src');
+  $('#watchScroll').innerHTML = '';
+  $('#watchScroll').scrollTop = 0;
+  $('#watchEnd').classList.add('hidden');
   $('#watchSpin').classList.remove('hidden');
+  updateWatchLike();
   let r;
   try { r = await api().watch_chapters(aid); } catch (e) { r = { ok: false, error: String(e) }; }
-  if (!r || !r.ok) { toast((r && r.error) || '无法打开'); closeWatch(); return; }
+  if (S.watch !== W) return;
+  if (!r || !r.ok) {
+    toast((r && r.error) || '无法打开');
+    closeWatch();
+    return;
+  }
   W.local = !!r.local;
   W.chapters = r.chapters || [];
   $('#watchCh').innerHTML = W.chapters.map((c, i) =>
     `<option value="${i}">${esc(c.name)}${c.pages ? '（' + c.pages + ' 页）' : ''}</option>`).join('');
-  $('#watchCh').value = '0';
-  await watchGoto(0, 0);
+  const pr = r.progress || null;
+  let ch = 0, page = 0;
+  if (pr) {
+    ch = Math.min(Math.max(0, parseInt(pr.ch, 10) || 0), Math.max(0, W.chapters.length - 1));
+    page = Math.max(0, parseInt(pr.page, 10) || 0);
+    S.progress[aid] = pr;
+    if (page > 0 || ch > 0) toast(`已回到上次进度：第 ${ch + 1} 话 · 第 ${page + 1} 页`, 2600);
+  }
+  $('#watchCh').value = String(ch);
+  await watchGoto(ch, page);
 }
-function closeWatch() {
-  S.watch = null;
-  $('#watch').classList.add('hidden');
-  $('#watchImg').removeAttribute('src');
+
+function updateWatchLike() {
+  const W = S.watch;
+  const btn = $('#watchLike');
+  if (!W || !btn) return;
+  btn.classList.toggle('on', !!W.liked);
+  $('#watchLikeText').textContent = W.liked ? '已点赞' : '点赞';
+  $('#watchLikes').textContent = (W.likes != null && W.likes !== '') ? '👍 ' + W.likes : '';
 }
-async function watchLoad(ch, start, count) {
+
+async function watchLike() {
   const W = S.watch;
   if (!W) return;
-  const key = ch + ':' + start;
-  if (W.pending.has(key)) return;
+  if (W.liked) { toast('已经点过赞了'); return; }
+  const btn = $('#watchLike');
+  if (btn) btn.disabled = true;
+  let r;
+  try { r = await api().like(W.aid); } catch (e) { r = { ok: false, error: String(e) }; }
+  if (btn) btn.disabled = false;
+  if (S.watch !== W) return;
+  if (!r || !r.ok) { toast((r && r.error) || '点赞失败'); return; }
+  W.liked = true;
+  W.likes = (Number(W.likes) || 0) + 1;
+  updateWatchLike();
+  if (S.detail && String(S.detail.id) === String(W.aid)) S.detail.liked = true;
+  toast('点赞成功');
+}
+
+function watchPageCountText() {
+  const W = S.watch;
+  if (!W) return '';
+  return W.total ? `${W.cur + 1} / ${W.total}` : `${W.cur + 1}`;
+}
+
+function watchBuildPages() {
+  const W = S.watch;
+  if (!W) return;
+  const box = $('#watchScroll');
+  const need = W.total || 0;
+  if (!need) return;
+  while (box.children.length < need) {
+    const i = box.children.length;
+    const el = document.createElement('div');
+    el.className = 'wpage';
+    el.dataset.idx = String(i);
+    el.innerHTML = `<img data-idx="${i}" alt="" draggable="false"><div class="wspin"><span class="spinner"></span></div>`;
+    box.appendChild(el);
+  }
+}
+
+function watchApplyImages() {
+  const W = S.watch;
+  if (!W) return;
+  const box = $('#watchScroll');
+  Array.from(box.querySelectorAll('.wpage')).forEach((el) => {
+    const i = parseInt(el.dataset.idx, 10);
+    if (el.classList.contains('has-img')) return;
+    const key = W.ch + ':' + i;
+    const data = W.cache.get(key);
+    if (data) {
+      const img = el.querySelector('img');
+      if (img) img.src = data;
+      el.classList.add('has-img');
+      el.classList.remove('err');
+    } else if (W.failed.has(key) && !el.classList.contains('err')) {
+      el.classList.add('err');
+      const sp = el.querySelector('.wspin');
+      if (sp) sp.innerHTML = '<span>这一页加载失败，可切换章节后重试</span>';
+    }
+  });
+}
+
+function watchPageEls() {
+  return Array.from($('#watchScroll').children);
+}
+
+function watchScrollToIndex(idx, smooth) {
+  const W = S.watch;
+  if (!W) return;
+  const sc = $('#watchScroll');
+  const els = watchPageEls();
+  if (!els.length) return;
+  idx = Math.max(0, Math.min(els.length - 1, idx));
+  const top = els[idx].offsetTop - 6;
+  try { sc.scrollTo({ top, behavior: smooth ? 'smooth' : 'auto' }); } catch (e) { sc.scrollTop = top; }
+}
+
+function watchUpdateCurrent() {
+  const W = S.watch;
+  if (!W) return;
+  const sc = $('#watchScroll');
+  const els = watchPageEls();
+  if (!els.length) return;
+  const y = sc.scrollTop + sc.clientHeight * 0.32;
+  let cur = 0;
+  for (let i = 0; i < els.length; i++) {
+    if (els[i].offsetTop <= y) cur = i; else break;
+  }
+  const changed = cur !== W.cur;
+  W.cur = cur;
+  $('#watchPage').textContent = watchPageCountText();
+  const endBox = $('#watchEnd');
+  if (!endBox) return;
+  const atEnd = W.total && W.cur >= W.total - 1 && (sc.scrollTop + sc.clientHeight >= sc.scrollHeight - 6);
+  if (atEnd && W.total) {
+    endBox.classList.remove('hidden');
+    if (W.ch + 1 < W.chapters.length) {
+      $('#watchEndText').textContent = `已读完第 ${W.ch + 1} 话`;
+      $('#watchNextCh').classList.remove('hidden');
+    } else {
+      $('#watchEndText').textContent = '已经看完了，按 Esc 返回';
+      $('#watchNextCh').classList.add('hidden');
+    }
+  } else {
+    endBox.classList.add('hidden');
+  }
+  if (changed || !W._savedOnce) {
+    W._savedOnce = true;
+    watchSaveProgress(false);
+  }
+  watchPump();
+}
+
+function watchSaveProgress(immediate) {
+  const W = S.watch;
+  if (!W || !api()) return;
+  const save = () => {
+    if (S.watch !== W) return;
+    const key = W.ch + ':' + W.cur;
+    if (W.lastSaved === key) return;
+    W.lastSaved = key;
+    const rec = { aid: W.aid, title: W.title, ch: W.ch, page: W.cur, total: W.total || 0, ts: Date.now() / 1000 };
+    S.progress[W.aid] = rec;
+    try { api().progress_save(W.aid, W.ch, W.cur, W.total || 0, W.title).catch(() => {}); } catch (e) { /* ignore */ }
+    if (S.detail && String(S.detail.id) === String(W.aid)) {
+      S.detail.progress = rec;
+    }
+  };
+  if (immediate) { clearTimeout(W.progressTimer); W.progressTimer = 0; save(); return; }
+  if (W.progressTimer) return;
+  W.progressTimer = setTimeout(() => { W.progressTimer = 0; save(); }, 700);
+}
+
+async function watchFetch(ch, start, count) {
+  const W = S.watch;
+  if (!W) return null;
+  const key = ch + ':' + start + ':' + count;
+  if (W.pending.has(key)) return null;
   W.pending.add(key);
   let r;
   try { r = await api().watch_pages(W.aid, ch, start, count); } catch (e) { r = { ok: false, error: String(e) }; }
   W.pending.delete(key);
-  if (S.watch !== W) return;
-  if (!r || !r.ok) {
-    if (W.ch === ch) { $('#watchSpin').classList.add('hidden'); toast((r && r.error) || '加载图片失败'); }
-    return;
-  }
-  if (W.ch === ch && r.total) W.total = r.total;
-  Object.keys(r.images || {}).forEach((k) => {
-    if (r.images[k]) W.cache.set(ch + ':' + k, r.images[k]);
+  if (S.watch !== W || W.ch !== ch) return null;
+  if (!r || !r.ok) return { ok: false, error: (r && r.error) || '加载图片失败' };
+  if (r.total) W.total = r.total;
+  const imgs = r.images || {};
+  Object.keys(imgs).forEach((k) => {
+    if (imgs[k]) {
+      W.cache.set(ch + ':' + k, imgs[k]);
+      W.failed.delete(ch + ':' + k);
+      const n = parseInt(k, 10);
+      if (!isNaN(n) && n > W.maxLoaded) W.maxLoaded = n;
+    }
   });
-  if (W.ch === ch) {
-    watchShowCurrent();
-    const nextStart = start + count;
-    if (nextStart < W.total && nextStart < W.cur + 10) watchLoad(ch, nextStart, 6);
+  const end = Math.min(W.total || start + count, start + count);
+  for (let i = start; i < end; i++) {
+    if (!imgs[String(i)]) W.failed.add(ch + ':' + i);
   }
+  return r;
 }
-function watchShowCurrent() {
+
+function watchNextMissing() {
   const W = S.watch;
-  if (!W) return;
-  const key = W.ch + ':' + W.cur;
-  const data = W.cache.get(key);
-  $('#watchPage').textContent = (W.total ? (W.cur + 1) + ' / ' + W.total : (W.cur + 1));
-  if (data) {
-    $('#watchImg').src = data;
-    $('#watchSpin').classList.add('hidden');
-  } else {
-    $('#watchSpin').classList.remove('hidden');
+  if (!W) return -1;
+  const total = W.total || 0;
+  const fwdEnd = total ? Math.min(total - 1, W.cur + 4) : W.cur + 4;
+  for (let i = W.cur; i <= fwdEnd; i++) {
+    const k = W.ch + ':' + i;
+    if (!W.cache.has(k) && !W.failed.has(k)) return i;
+  }
+  const back = Math.max(0, W.cur - 1);
+  for (let i = W.cur - 1; i >= back; i--) {
+    const k = W.ch + ':' + i;
+    if (!W.cache.has(k) && !W.failed.has(k)) return i;
+  }
+  return -1;
+}
+
+async function watchPump() {
+  const W = S.watch;
+  if (!W || W.pumping) return;
+  W.pumping = true;
+  const ch = W.ch;
+  try {
+    while (S.watch === W && W.ch === ch) {
+      const miss = watchNextMissing();
+      if (miss < 0) break;
+      const count = Math.min(6, (W.total || miss + 6) - miss);
+      if (count <= 0) break;
+      const r = await watchFetch(ch, miss, count);
+      if (S.watch !== W || W.ch !== ch) break;
+      watchBuildPages();
+      watchApplyImages();
+      if (!r) break;
+      if (r.ok === false) { toast(r.error || '加载图片失败'); break; }
+      await new Promise((res) => setTimeout(res, 0));
+    }
+  } finally {
+    if (S.watch === W) W.pumping = false;
   }
 }
+
 async function watchGoto(ch, idx) {
   const W = S.watch;
   if (!W) return;
   if (ch < 0 || ch >= W.chapters.length) return;
+  if (W._savedOnce && (W.ch !== ch || W.cur !== (parseInt(idx, 10) || 0))) {
+    try { await api().progress_save(W.aid, W.ch, W.cur, W.total || 0, W.title); } catch (e) { /* ignore */ }
+  }
   W.ch = ch;
-  W.cur = Math.max(0, idx);
-  W.total = W.chapters[ch].pages || W.total || 0;
+  W.cur = Math.max(0, parseInt(idx, 10) || 0);
+  W.total = 0;
+  W.maxLoaded = -1;
+  W.failed = new Set();
+  W.lastSaved = '';
+  const seq = ++W.seq;
   $('#watchCh').value = String(ch);
+  const sc = $('#watchScroll');
+  sc.innerHTML = '';
+  sc.scrollTop = 0;
+  $('#watchEnd').classList.add('hidden');
+  $('#watchPage').textContent = (W.cur + 1) + ' / …';
   $('#watchSpin').classList.remove('hidden');
-  $('#watchPage').textContent = (W.cur + 1) + (W.total ? ' / ' + W.total : '');
   const start = Math.max(0, W.cur - 1);
-  await watchLoad(ch, start, 8);
-  if (S.watch !== W) return;
-  watchShowCurrent();
-  watchLoad(ch, W.cur + 6, 6);
+  const r = await watchFetch(ch, start, 8);
+  if (S.watch !== W || seq !== W.seq) return;
+  $('#watchSpin').classList.add('hidden');
+  if (!r || r.ok === false) { toast((r && r.error) || '加载图片失败'); return; }
+  watchBuildPages();
+  watchApplyImages();
+  $('#watchPage').textContent = watchPageCountText();
+  requestAnimationFrame(() => {
+    if (S.watch !== W || seq !== W.seq) return;
+    watchScrollToIndex(W.cur, false);
+    watchUpdateCurrent();
+    watchPump();
+  });
 }
+
 function watchNext() {
   const W = S.watch;
   if (!W) return;
-  if (W.cur + 1 < (W.total || 0)) watchGoto(W.ch, W.cur + 1);
+  if (W.total && W.cur + 1 < W.total) watchScrollToIndex(W.cur + 1, true);
   else if (W.ch + 1 < W.chapters.length) watchGoto(W.ch + 1, 0);
 }
 function watchPrev() {
   const W = S.watch;
   if (!W) return;
-  if (W.cur > 0) watchGoto(W.ch, W.cur - 1);
+  if (W.cur > 0) watchScrollToIndex(W.cur - 1, true);
   else if (W.ch > 0) {
     const prevCh = W.ch - 1;
     const n = W.chapters[prevCh].pages || 1;
     watchGoto(prevCh, Math.max(0, n - 1));
+  }
+}
+function watchScrollByView(mult) {
+  const sc = $('#watchScroll');
+  if (!sc) return;
+  const h = sc.clientHeight * 0.82 * mult;
+  try { sc.scrollBy({ top: h, behavior: 'smooth' }); } catch (e) { sc.scrollTop += h; }
+}
+
+function closeWatch() {
+  const W = S.watch;
+  if (!W) return;
+  watchSaveProgress(true);
+  clearTimeout(W.progressTimer);
+  W.seq++;
+  const aid = W.aid;
+  S.watch = null;
+  $('#watch').classList.add('hidden');
+  $('#watchScroll').innerHTML = '';
+  $('#watchEnd').classList.add('hidden');
+  if (S.detail && S.detailAid && String(S.detailAid) === String(aid)) {
+    S.detail.progress = S.progress[aid] || S.detail.progress || null;
+    S.detail.liked = W.liked;
+    S.detail.likes = W.likes;
+    renderDetail();
   }
 }
 
@@ -1052,24 +1413,54 @@ async function loadRecords() {
   S.recordIds = new Set(S.records.map((x) => String(x.id)));
   refreshDownloadedFlags();
   renderRecords();
+  recordsLoadCovers();
 }
+
+async function recordsLoadCovers() {
+  if (!api()) return;
+  const need = (S.records || []).map((r) => String(r.id)).filter((id) => id && !S.recCovers[id]);
+  if (!need.length) return;
+  try {
+    const map = await api().covers(need.slice(0, 80));
+    if (map && typeof map === 'object') {
+      let got = false;
+      Object.keys(map).forEach((aid) => { if (map[aid]) { S.recCovers[aid] = toBlobUrl(map[aid]); got = true; } });
+      if (got) renderRecords();
+    }
+  } catch (e) { /* ignore */ }
+}
+
 function renderRecords() {
-  const rows = S.records || [];
-  $('#recCount').textContent = `${rows.length} 条记录`;
-  $('#recPath').textContent = 'records.json';
-  $('#recEmpty').classList.toggle('hidden', rows.length > 0);
-  $('#recBody').innerHTML = rows.map((r) => `<tr data-id="${esc(r.id)}">
-      <td class="id">${esc(r.id)}</td>
+  const all = S.records || [];
+  const kw = (S.recKeyword || '').trim().toLowerCase();
+  const rows = kw ? all.filter((r) => {
+    const s = [r.id, r.title, r.dir, r.ts].map((x) => String(x || '').toLowerCase()).join(' ');
+    return kw.split(/\s+/).every((w) => s.includes(w));
+  }) : all;
+  $('#recCount').textContent = kw ? `显示 ${rows.length} / 共 ${all.length} 条记录` : `${all.length} 条记录`;
+  $('#recPath').textContent = 'records.json · 双击查看详情';
+  const empty = $('#recEmpty');
+  empty.textContent = kw ? '没有匹配的记录' : '还没有下载记录。下载完成会自动记录，也可以手动添加。';
+  empty.classList.toggle('hidden', rows.length > 0);
+  $('#recBody').innerHTML = rows.map((r) => {
+    const id = String(r.id || '');
+    const cov = S.recCovers[id];
+    const ts = typeof r.ts === 'number' ? fmtTs(r.ts) : (r.ts || '');
+    return `<tr class="rec-row" data-id="${esc(id)}" title="双击查看漫画详情">
+      <td class="cov"><div class="rec-cov">${cov ? `<img src="${cov}" alt="">` : '封面'}</div></td>
+      <td class="id">${esc(id)}</td>
       <td class="ttl" title="${esc(r.title || '')}">${esc(r.title || '')}</td>
       <td>${esc(r.chapters || 0)}</td>
       <td>${esc(r.images || 0)}</td>
-      <td>${esc(r.ts || '')}</td>
+      <td>${esc(ts)}</td>
       <td class="dir" title="${esc(r.dir || '')}">${esc(r.dir || '')}</td>
       <td><button class="icon-btn" data-act="del" title="删除"><svg class="ico"><use href="#i-trash"/></svg></button></td>
-    </tr>`).join('');
+    </tr>`;
+  }).join('');
 }
 async function openRecordsModal() {
   $('#modalRecords').classList.remove('hidden');
+  S.recordsOpen = true;
   await loadRecords();
   renderAll();
 }
@@ -1462,30 +1853,63 @@ function bindUI() {
     const aid = S.detailAid;
     const act = b.dataset.dact;
     if (act === 'download') startDownload([aid]);
-    else if (act === 'watch') openWatch(aid, (S.detail && S.detail.name) || aid);
+    else if (act === 'watch' || act === 'resume') openWatch(aid, (S.detail && S.detail.name) || aid);
     else if (act === 'fav') toggleFav(aid);
     else if (act === 'open') api().open_path('album', aid);
+    else if (act === 'like') likeDetail(aid);
+    else if (act === 'comments') viewComments(aid);
+  });
+  $('#detailBody').addEventListener('click', (e) => {
+    if (!e.target.closest('#dcMore')) return;
+    const d = S.detail;
+    if (!d || !api()) return;
+    const st = S.comments[d.id];
+    loadComments(d.id, ((st && st.page) || 1) + 1);
   });
 
   // 观看
   $('#watchClose').addEventListener('click', closeWatch);
+  $('#watchBack').addEventListener('click', closeWatch);
   $('#watchPrev').addEventListener('click', watchPrev);
   $('#watchNext').addEventListener('click', watchNext);
+  $('#watchNextCh').addEventListener('click', () => {
+    const W = S.watch;
+    if (W && W.ch + 1 < W.chapters.length) watchGoto(W.ch + 1, 0);
+  });
+  $('#watchLike').addEventListener('click', watchLike);
   $('#watchCh').addEventListener('change', (e) => watchGoto(parseInt(e.target.value, 10) || 0, 0));
+  $('#watchScroll').addEventListener('scroll', () => {
+    const W = S.watch;
+    if (!W) return;
+    if (W._raf) cancelAnimationFrame(W._raf);
+    W._raf = requestAnimationFrame(() => { if (S.watch === W) watchUpdateCurrent(); });
+  }, { passive: true });
   document.addEventListener('keydown', (e) => {
     if (S.watch) {
-      if (e.key === 'Escape') { closeWatch(); return; }
-      if (e.key === 'ArrowRight' || e.key === ' ') { e.preventDefault(); watchNext(); return; }
-      if (e.key === 'ArrowLeft') { e.preventDefault(); watchPrev(); return; }
+      if (e.key === 'Escape') { e.preventDefault(); closeWatch(); return; }
+      if (e.target && e.target.tagName === 'SELECT') return;
+      if (e.key === 'ArrowDown' || e.key === 'ArrowRight') { e.preventDefault(); watchScrollByView(1); return; }
+      if (e.key === 'ArrowUp' || e.key === 'ArrowLeft') { e.preventDefault(); watchScrollByView(-1); return; }
+      if (e.key === 'PageDown') { e.preventDefault(); watchScrollByView(1); return; }
+      if (e.key === 'PageUp') { e.preventDefault(); watchScrollByView(-1); return; }
+      if (e.key === ' ') { e.preventDefault(); watchScrollByView(e.shiftKey ? -1 : 1); return; }
+      if (e.key === 'Home') { e.preventDefault(); watchScrollToIndex(0, false); return; }
+      if (e.key === 'End') {
+        e.preventDefault();
+        const W = S.watch;
+        if (W && W.total) watchScrollToIndex(W.total - 1, false);
+        return;
+      }
       return;
     }
     if (e.key === 'Escape') {
       if (!$('#ctx').classList.contains('hidden')) { $('#ctx').classList.add('hidden'); return; }
       if (!$('#searchPanel').classList.contains('hidden')) { $('#searchPanel').classList.add('hidden'); return; }
       if (!$('#modalConfirm').classList.contains('hidden')) { closeModal('modalConfirm'); return; }
+      if (S.detailAid) { closeDetail(); return; }
       if (!$('#modalRecords').classList.contains('hidden')) { closeModal('modalRecords'); return; }
       if (!$('#modalSettings').classList.contains('hidden')) { closeModal('modalSettings'); return; }
-      if (S.detailAid) closeDetail();
+      if (S.searchMode) { exitSearch(); return; }
       return;
     }
     const tag = (document.activeElement && document.activeElement.tagName) || '';
@@ -1558,9 +1982,27 @@ function bindUI() {
     renderAll();
     toast('已清空下载记录');
   });
+  let recSearchTimer = 0;
+  $('#recSearch').addEventListener('input', (e) => {
+    const v = e.target.value || '';
+    clearTimeout(recSearchTimer);
+    recSearchTimer = setTimeout(() => { S.recKeyword = v; renderRecords(); }, 120);
+  });
+  $('#recBody').addEventListener('dblclick', (e) => {
+    if (e.target.closest('[data-act="del"]')) return;
+    const tr = e.target.closest('tr.rec-row');
+    if (tr && tr.dataset.id) openDetail(tr.dataset.id);
+  });
   $('#recBody').addEventListener('click', async (e) => {
     const b = e.target.closest('[data-act="del"]');
-    if (!b) return;
+    if (!b) {
+      const ttl = e.target.closest('td.ttl');
+      if (ttl) {
+        const tr0 = ttl.closest('tr.rec-row');
+        if (tr0 && tr0.dataset.id) openDetail(tr0.dataset.id);
+      }
+      return;
+    }
     const tr = b.closest('tr');
     const aid = tr && tr.dataset.id;
     if (!aid) return;
@@ -1758,8 +2200,8 @@ async function boot() {
   S.records = b.records || [];
   S.recordIds = new Set(S.records.map((x) => String(x.id)));
   setTheme(S.theme, false);
-  $('#verText').textContent = 'v' + (b.version || '1.5.3');
-  $('#loginVer').textContent = 'v' + (b.version || '1.5.3');
+  $('#verText').textContent = 'v' + (b.version || '1.6.0');
+  $('#loginVer').textContent = 'v' + (b.version || '1.6.0');
   syncAccounts();
   bindUI();
   if (b.last_user) {
@@ -1777,6 +2219,7 @@ async function boot() {
 }
 
 window.__state = S;
+window.__ui = { openDetail, closeDetail, openWatch, closeWatch, openRecordsModal, closeModal, loadComments, watchGoto };
 
 window.addEventListener('pywebviewready', () => {
   boot().catch((e) => {

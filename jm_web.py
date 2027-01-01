@@ -18,7 +18,7 @@ import traceback
 
 import jm_gui as core
 
-APP_VERSION = "1.5.3"
+APP_VERSION = "1.6.0"
 TITLE = "JMComic 收藏下载器"
 
 VERSION = APP_VERSION
@@ -1145,6 +1145,7 @@ class Bridge:
                 "authors": (base or {}).get("author") or "", "tags": "",
                 "pages": "", "episodes": "", "pub": "", "updated": "",
                 "likes": "", "views": "", "comments": "", "desc": "",
+                "liked": aid in self._liked_set(),
                 "is_fav": bool((base or {}).get("is_fav")) or any(
                     str(it.get("album_id") or it.get("aid")) == aid for it in self.fav_raw),
                 "downloaded": self._is_done(aid),
@@ -1166,11 +1167,178 @@ class Bridge:
                 merged["is_fav"] = info["is_fav"]
                 merged["downloaded"] = info["downloaded"]
                 merged["dir"] = info["dir"]
+                merged["liked"] = bool(getattr(detail, "liked", False)) or info["liked"]
                 info = merged
         except Exception as e:
             info["error"] = "%s: %s" % (type(e).__name__, e)
         info["cover"] = None
-        return {"ok": True, "detail": info}
+        return {"ok": True, "detail": info, "progress": self._progress_of(aid)}
+
+    # ------------------------------------------------------------ 观看进度 / 点赞 / 评论
+    def _progress_path(self):
+        return os.path.join(core.app_dir(), "reader_progress.json")
+
+    def _progress_all(self):
+        try:
+            with open(self._progress_path(), "r", encoding="utf-8") as f:
+                data = json.load(f)
+            if isinstance(data, dict):
+                return data
+        except Exception:
+            pass
+        return {}
+
+    def _progress_of(self, aid):
+        bucket = self._progress_all().get(self.user or "") or {}
+        rec = bucket.get(str(aid or ""))
+        return rec if isinstance(rec, dict) else None
+
+    def progress_get(self, aid):
+        return {"ok": True, "progress": self._progress_of(aid)}
+
+    def progress_save(self, aid, ch=0, page=0, total=0, title=""):
+        aid = str(aid or "")
+        if not aid:
+            return {"ok": False, "error": "缺少相册ID"}
+        try:
+            ch = max(0, int(ch or 0))
+            page = max(0, int(page or 0))
+            total = max(0, int(total or 0))
+        except Exception:
+            return {"ok": False, "error": "参数错误"}
+        data = self._progress_all()
+        user = self.user or ""
+        bucket = data.get(user)
+        if not isinstance(bucket, dict):
+            bucket = {}
+            data[user] = bucket
+        old = bucket.get(aid) if isinstance(bucket.get(aid), dict) else {}
+        rec = {"aid": aid, "title": title or old.get("title") or "",
+               "ch": ch, "page": page, "total": total or int(old.get("total") or 0),
+               "ts": time.time()}
+        bucket[aid] = rec
+        if len(bucket) > 300:
+            for k in sorted(bucket, key=lambda k: float((bucket[k] or {}).get("ts") or 0))[:len(bucket) - 300]:
+                bucket.pop(k, None)
+        try:
+            os.makedirs(core.app_dir(), exist_ok=True)
+            tmp = self._progress_path() + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(data, f, ensure_ascii=False, indent=1)
+            os.replace(tmp, self._progress_path())
+        except Exception:
+            pass
+        return {"ok": True, "progress": rec}
+
+    def progress_list(self):
+        bucket = self._progress_all().get(self.user or "") or {}
+        rows = [dict(v) for v in bucket.values() if isinstance(v, dict)]
+        rows.sort(key=lambda r: float(r.get("ts") or 0), reverse=True)
+        return {"ok": True, "items": rows}
+
+    def _likes_path(self):
+        return os.path.join(core.app_dir(), "liked_albums.json")
+
+    def _likes_all(self):
+        try:
+            with open(self._likes_path(), "r", encoding="utf-8") as f:
+                data = json.load(f)
+            if isinstance(data, dict):
+                return data
+        except Exception:
+            pass
+        return {}
+
+    def _liked_set(self):
+        user = self.user or ""
+        arr = self._likes_all().get(user) or []
+        return set(str(x) for x in arr) if isinstance(arr, list) else set()
+
+    def like(self, aid):
+        aid = str(aid or "")
+        if not aid:
+            return {"ok": False, "error": "缺少相册ID"}
+        if not self.option:
+            return {"ok": False, "error": "未登录"}
+        try:
+            cli = self.option.new_jm_client()
+            resp = cli.like_album(aid)
+            rd = getattr(resp, "res_data", None)
+            msg = str(rd.get("msg") or "") if isinstance(rd, dict) else ""
+            status = str(rd.get("status") or "") if isinstance(rd, dict) else ""
+            code = str(rd.get("code") or "") if isinstance(rd, dict) else ""
+            ok = ("成功" in msg) or status == "success" or code == "200"
+            if not ok:
+                return {"ok": False, "error": msg or "点赞失败"}
+        except Exception as e:
+            return {"ok": False, "error": "%s: %s" % (type(e).__name__, e)}
+        data = self._likes_all()
+        user = self.user or ""
+        arr = data.get(user)
+        if not isinstance(arr, list):
+            arr = []
+            data[user] = arr
+        if aid not in arr:
+            arr.append(aid)
+        try:
+            os.makedirs(core.app_dir(), exist_ok=True)
+            tmp = self._likes_path() + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(data, f, ensure_ascii=False, indent=1)
+            os.replace(tmp, self._likes_path())
+        except Exception:
+            pass
+        return {"ok": True, "liked": True, "msg": msg or "点赞成功"}
+
+    def comments(self, aid, page=1):
+        aid = str(aid or "")
+        if not aid:
+            return {"ok": False, "error": "缺少相册ID"}
+        if not self.option:
+            return {"ok": False, "error": "未登录"}
+        try:
+            page = max(1, int(page or 1))
+            cli = self.option.new_jm_client()
+            resp = cli.req_api("/forum", params={"mode": "manhua", "aid": aid, "page": page, "lang": "chs"})
+            md = getattr(resp, "model_data", None)
+            if not isinstance(md, dict):
+                md = getattr(resp, "res_data", None)
+            if not isinstance(md, dict):
+                return {"ok": False, "error": "评论数据格式异常"}
+            raw = md.get("list") or []
+            total = int(md.get("total") or 0)
+
+            def strip_html(s):
+                s = str(s or "")
+                s = re.sub(r"<br\s*/?>", "\n", s, flags=re.I)
+                s = re.sub(r"</p>", "\n", s, flags=re.I)
+                s = re.sub(r"<[^>]+>", "", s)
+                s = _html.unescape(s)
+                s = re.sub(r"[ \t\r\f\v]+", " ", s)
+                s = re.sub(r"\n{3,}", "\n\n", s)
+                return s.strip()
+
+            def conv(it):
+                exp = it.get("expinfo") if isinstance(it.get("expinfo"), dict) else {}
+                return {
+                    "cid": str(it.get("CID") or ""),
+                    "uid": str(it.get("UID") or ""),
+                    "user": str(it.get("nickname") or it.get("username") or ""),
+                    "username": str(it.get("username") or ""),
+                    "level": str(exp.get("level_name") or ""),
+                    "level_num": int(exp.get("level") or 0),
+                    "likes": str(it.get("likes") or "0"),
+                    "time": str(it.get("addtime") or ""),
+                    "content": strip_html(it.get("content")),
+                    "replies": [conv(x) for x in (it.get("replys") or []) if isinstance(x, dict)][:5],
+                }
+
+            items = [conv(it) for it in raw if isinstance(it, dict)]
+            size = len(raw) or 10
+            pages = max(1, (total + size - 1) // size) if total else max(1, page)
+            return {"ok": True, "items": items, "total": total, "page": page, "pages": pages}
+        except Exception as e:
+            return {"ok": False, "error": "%s: %s" % (type(e).__name__, e)}
 
     # ------------------------------------------------------------ 记录
     def _records_list(self):
@@ -1448,6 +1616,7 @@ class Bridge:
             if local:
                 self._watch_cache[aid] = {"local": True, "chapters": local}
                 return {"ok": True, "local": True,
+                        "progress": self._progress_of(aid),
                         "chapters": [{"name": c["name"], "pages": len(c["_paths"])} for c in local]}
             cli = None
             if self.option:
@@ -1479,6 +1648,7 @@ class Bridge:
             chs = self._run_watch(get_chs())
             self._watch_cache[aid] = {"local": False, "chapters": chs}
             return {"ok": True, "local": False,
+                    "progress": self._progress_of(aid),
                     "chapters": [{"name": c["name"], "pages": 0} for c in chs]}
         except Exception as e:
             return {"ok": False, "error": "%s: %s" % (type(e).__name__, e)}

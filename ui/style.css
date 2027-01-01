@@ -82,8 +82,8 @@ svg.ico { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-wi
 /* ───────────── 滚动条 ───────────── */
 ::-webkit-scrollbar { width: 9px; height: 9px; }
 ::-webkit-scrollbar-track { background: transparent; }
-::-webkit-scrollbar-thumb { background: transparent; border-radius: 9px; border: 2px solid transparent; }
-*:hover::-webkit-scrollbar-thumb { background: var(--border-strong); background-clip: padding-box; }
+::-webkit-scrollbar-thumb { background: var(--border-strong); border-radius: 9px; border: 2px solid transparent; background-clip: padding-box; }
+*:hover::-webkit-scrollbar-thumb { background: var(--faint); background-clip: padding-box; }
 ::-webkit-scrollbar-corner { background: transparent; }
 
 /* ───────────── 标题栏 ───────────── */
@@ -141,11 +141,14 @@ svg.ico { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-wi
 #workspace { flex: 1; display: flex; min-height: 0; }
 #sidebar {
   width: 218px; flex: none; background: var(--side); display: flex; flex-direction: column;
-  padding: 12px 10px 10px; gap: 2px; border-right: 1px solid var(--border);
+  padding: 14px 10px 10px; gap: 4px; border-right: 1px solid var(--border);
+  overflow-y: auto; overflow-x: hidden;
 }
-#nav { display: flex; flex-direction: column; gap: 2px; }
+#sidebar > * { flex-shrink: 0; }
+#sidebar > .grow { flex: 1 0 auto; min-height: 8px; }
+#nav { display: flex; flex-direction: column; gap: 4px; }
 .nav-item {
-  display: flex; align-items: center; gap: 9px; height: 34px; padding: 0 10px;
+  display: flex; align-items: center; gap: 9px; height: 38px; padding: 0 11px;
   border-radius: 10px; color: var(--text); text-align: left; width: 100%;
   transition: background .13s, color .13s;
 }
@@ -157,9 +160,9 @@ svg.ico { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-wi
 .nav-count { font-size: 11.5px; color: var(--faint); font-variant-numeric: tabular-nums; }
 .nav-item.active .nav-count { color: var(--sel-fg); opacity: .7; }
 
-.side-title { font-size: 11px; color: var(--faint); padding: 16px 10px 6px; letter-spacing: .5px; }
-.cat-list { display: flex; flex-direction: column; gap: 1px; overflow: auto; min-height: 0; }
-.cat-item { display: flex; align-items: center; gap: 9px; height: 30px; padding: 0 10px;
+.side-title { font-size: 11px; color: var(--faint); padding: 18px 10px 8px; letter-spacing: .5px; }
+.cat-list { display: flex; flex-direction: column; gap: 2px; overflow: visible; min-height: 0; }
+.cat-item { display: flex; align-items: center; gap: 9px; height: 32px; padding: 0 11px;
   border-radius: 9px; width: 100%; text-align: left; transition: background .13s; }
 .cat-item:hover { background: var(--hover); }
 .cat-item.active { background: var(--hover); font-weight: 600; }
@@ -167,7 +170,7 @@ svg.ico { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-wi
 .cat-name { flex: 1; font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .cat-count { font-size: 11px; color: var(--faint); font-variant-numeric: tabular-nums; }
 
-.side-foot { display: flex; flex-direction: column; gap: 2px; padding-top: 8px;
+.side-foot { display: flex; flex-direction: column; gap: 4px; padding-top: 10px;
   border-top: 1px solid var(--border); }
 .account { display: flex; align-items: center; gap: 8px; padding: 10px 10px 2px; margin-top: 6px;
   border-top: 1px solid var(--border); color: var(--muted); font-size: 12px; }
@@ -580,5 +583,5 @@ body.logged-out .tb-center { visibility: hidden; }
 
 /* v1.5.0：登录页不显示顶栏搜索框 */
 body.logged-out #searchbox { display: none !important; }
-.acc-bar { height: 4px; border-radius: 2px; background: var(--line); overflow: hidden; margin: 3px 0 1px; }
+.acc-bar { height: 4px; border-radius: 2px; background: var(--border); overflow: hidden; margin: 3px 0 1px; }
 .acc-bar i { display: block; height: 100%; width: 0; border-radius: 2px; background: var(--accent); transition: width .25s; }

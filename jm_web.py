@@ -18,7 +18,7 @@ import traceback
 
 import jm_gui as core
 
-APP_VERSION = "1.5.2"
+APP_VERSION = "1.5.3"
 TITLE = "JMComic 收藏下载器"
 
 VERSION = APP_VERSION
@@ -1686,6 +1686,7 @@ def main():
     window = webview.create_window(
         TITLE, url=os.path.join(ui_dir(), "index.html") + "?v=" + APP_VERSION,
         width=1180, height=760, min_size=(980, 640), frameless=True,
+        easy_drag=False,
         background_color="#f6f6f7", js_api=bridge, text_select=False)
     bridge.window = window
     try:

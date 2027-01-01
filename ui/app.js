@@ -312,6 +312,11 @@ function renderHead() {
   $('#discOrder').value = S.discover.order;
   $('#backFav').classList.toggle('hidden', !S.searchMode);
   $('#refreshBtn').classList.toggle('hidden', S.searchMode || !isFavPage());
+  const selAll = $('#selAllBtn');
+  if (selAll) {
+    selAll.classList.toggle('hidden', !(isFavPage() || S.searchMode));
+    selAll.textContent = allVisibleChecked() ? '取消全选' : '全选';
+  }
   $('#viewSeg').classList.toggle('hidden', S.nav === 'msgs' && !S.searchMode);
   $$('#viewSeg button').forEach((b) => b.classList.toggle('on', b.dataset.view === S.view));
   $('#searchInput').value = S.searchMode ? S.searchKw : S.keyword;
@@ -561,6 +566,8 @@ function renderSelbar() {
   const n = S.checked.size;
   bar.classList.toggle('hidden', n === 0 && !S.busy);
   $('#selNum').textContent = n;
+  const sb = $('#selAllBtn');
+  if (sb) sb.textContent = allVisibleChecked() ? '取消全选' : '全选';
   $('#selDownload').disabled = n === 0 || S.busy;
   $('#selMark').disabled = n === 0;
   $('#selDownload').classList.toggle('hidden', S.busy);
@@ -602,6 +609,25 @@ function clearChecked() {
   updateCheckVisuals();
   renderSelbar();
 }
+function allVisibleChecked() {
+  return S.viewItems.length > 0 && S.viewItems.every((it) => S.checked.has(it.aid));
+}
+function toggleSelectAll() {
+  if (!S.viewItems.length) { toast('当前列表没有可选择的漫画'); return; }
+  if (allVisibleChecked()) {
+    S.viewItems.forEach((it) => S.checked.delete(it.aid));
+    S.lastIndex = -1;
+    updateCheckVisuals();
+    renderSelbar();
+    toast('已取消全选');
+    return;
+  }
+  S.viewItems.forEach((it) => S.checked.add(it.aid));
+  S.lastIndex = S.viewItems.length - 1;
+  updateCheckVisuals();
+  renderSelbar();
+  toast(`已全选 ${S.viewItems.length} 部`);
+}
 
 async function toggleFav(aid) {
   if (S.favBusy || !api()) return;
@@ -630,7 +656,11 @@ async function toggleFav(aid) {
   if (S.detail && S.detail.id === aid) S.detail.is_fav = isFav;
   if (S.detailAid === aid) updateDetailFav();
   renderAll();
-  toast(isFav ? '已收藏' : '已取消收藏');
+  if (isFav && !visibleItems().some((x) => x.aid === aid)) {
+    toast('已收藏（被当前排序或筛选隐藏，切到「全部收藏」可查看）', 3600);
+  } else {
+    toast(isFav ? '已收藏' : '已取消收藏');
+  }
 }
 
 /* ---------------------------------------------------------------- 详情 */
@@ -1311,7 +1341,7 @@ function bindUI() {
         !e.target.closest('#searchFilterBtn')) panel.classList.add('hidden');
   });
   $('#backFav').addEventListener('click', exitSearch);
-  $('#refreshBtn').addEventListener('click', refreshFavorites);
+  $('#refreshBtn').addEventListener('click', () => { S._favRetried = false; refreshFavorites(); });
 
   // 侧栏导航
   function onNavClick(e) {
@@ -1371,6 +1401,7 @@ function bindUI() {
     S.onlyNew = e.target.checked;
     renderAll();
   });
+  $('#selAllBtn').addEventListener('click', toggleSelectAll);
 
   // 内容区
   $('#content').addEventListener('click', (e) => {
@@ -1457,7 +1488,23 @@ function bindUI() {
       if (S.detailAid) closeDetail();
       return;
     }
-    if (e.key === '/' && !['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement.tagName)) {
+    const tag = (document.activeElement && document.activeElement.tagName) || '';
+    const inField = ['INPUT', 'TEXTAREA', 'SELECT'].includes(tag);
+    if ((e.ctrlKey || e.metaKey) && (e.key === 'f' || e.key === 'F')) {
+      if (!$('#login').classList.contains('hidden')) return;
+      e.preventDefault();
+      si.focus();
+      si.select();
+      return;
+    }
+    if ((e.ctrlKey || e.metaKey) && (e.key === 'a' || e.key === 'A')) {
+      if (inField) return;
+      if (!isFavPage() && !S.searchMode) return;
+      e.preventDefault();
+      toggleSelectAll();
+      return;
+    }
+    if (e.key === '/' && !inField) {
       e.preventDefault();
       si.focus();
     }
@@ -1605,10 +1652,19 @@ window.__pyEvent = function (name, d) {
       S.viewItems = visibleItems();
       renderAll();
       const info = d.info || {};
+      const want = Number((S.userInfo || {}).album_favorites || 0);
+      const short = Math.max(0, want - S.favorites.length);
+      if (!short) S._favRetried = false;
       if (info && info.complete === false) {
         setStatus(`收藏加载完成：${S.favorites.length} 部（接口 ${d.total}，缺 ${Math.max(0, (d.total || 0) - S.favorites.length)}，可点刷新重试）`);
       } else {
         setStatus(`收藏加载完成，共 ${S.favorites.length} 部`);
+      }
+      // 列表比账号资料的收藏数少：多半是 JM 收藏接口的服务端缓存，自动重取一次（换节点）
+      if (short > 0 && !S._favRetried && !S.favLoading) {
+        S._favRetried = true;
+        setStatus(`收藏数量偏少（${S.favorites.length}/${want}），正在重试一次…`);
+        setTimeout(() => { if (api()) refreshFavorites(); }, 1500);
       }
       if (d.hint) { toast(d.hint); setStatus(d.hint); }
       return;
@@ -1702,8 +1758,8 @@ async function boot() {
   S.records = b.records || [];
   S.recordIds = new Set(S.records.map((x) => String(x.id)));
   setTheme(S.theme, false);
-  $('#verText').textContent = 'v' + (b.version || '1.5.2');
-  $('#loginVer').textContent = 'v' + (b.version || '1.5.2');
+  $('#verText').textContent = 'v' + (b.version || '1.5.3');
+  $('#loginVer').textContent = 'v' + (b.version || '1.5.3');
   syncAccounts();
   bindUI();
   if (b.last_user) {

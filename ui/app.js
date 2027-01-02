@@ -9,6 +9,8 @@ const $$ = (s, r = document) => Array.from(r.querySelectorAll(s));
 const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => (
   { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const api = () => (window.pywebview && window.pywebview.api) || null;
+/* 手机版（Android WebView）标志：由 mobile/mobile-ui.js 在 app.js 之前同步设置 */
+const MOBILE = !!window.__IS_MOBILE__;
 
 /* base64 data URL → blob URL：避免把几十 KB 的 base64 反复塞进 innerHTML */
 function toBlobUrl(dataUrl) {
@@ -438,7 +440,7 @@ function cardHtml(it) {
   return `<div class="card ${checked ? 'checked' : ''} ${it.downloaded ? 'done' : ''} ${S.detailAid === aid ? 'current' : ''}" data-aid="${aid}">
     <div class="cover-wrap" data-cover="${aid}">${cover ? `<img class="cover" src="${cover}" alt="">` : ''}</div>
     <button class="star ${it.is_fav ? 'on' : ''}" data-act="fav" title="${it.is_fav ? '取消收藏' : '收藏'}"><svg class="ico"><use href="#i-star"/></svg></button>
-    <div class="checkmark" data-act="check" title="勾选（Shift 连续）"><svg><use href="#i-check"/></svg></div>
+    <div class="checkmark" data-act="check" title="${MOBILE ? '勾选' : '勾选（Shift 连续）'}"><svg><use href="#i-check"/></svg></div>
     <div class="done-tag">已下载</div>
     <div class="title">${esc(it.title || it.aid)}</div>
   </div>`;
@@ -843,7 +845,7 @@ function renderDetail() {
       <button class="btn primary" data-dact="download"><svg class="ico"><use href="#i-download"/></svg>下载这部</button>
       <button class="btn" data-dact="watch"><svg class="ico"><use href="#i-play"/></svg>${prog ? '继续观看' : '观看'}</button>
       <button class="btn" data-dact="fav"><svg class="ico"><use href="#i-star"/></svg>${d.is_fav ? '取消收藏' : '收藏'}</button>
-      <button class="btn" data-dact="open"><svg class="ico"><use href="#i-folder"/></svg>打开目录</button>
+      <button class="btn" data-dact="open"><svg class="ico"><use href="#i-folder"/></svg>${MOBILE ? '存储位置' : '打开目录'}</button>
       <button class="btn ${d.liked ? 'liked' : ''}" data-dact="like" id="dLikeBtn"><svg class="ico"><use href="#i-like"/></svg>${d.liked ? '已点赞' : '点赞'}${likeN}</button>
       <button class="btn" data-dact="comments" id="dCommentsBtn"><svg class="ico"><use href="#i-comment"/></svg>查看评论${d.comments ? ' · ' + d.comments : ''}</button>
     </div>
@@ -1222,7 +1224,7 @@ function watchUpdateCurrent() {
       $('#watchEndText').textContent = `已读完第 ${W.ch + 1} 话`;
       $('#watchNextCh').classList.remove('hidden');
     } else {
-      $('#watchEndText').textContent = '已经看完了，按 Esc 返回';
+      $('#watchEndText').textContent = MOBILE ? '已经看完了，点右上角 × 返回' : '已经看完了，按 Esc 返回';
       $('#watchNextCh').classList.add('hidden');
     }
   } else {
@@ -1438,7 +1440,7 @@ function renderRecords() {
     return kw.split(/\s+/).every((w) => s.includes(w));
   }) : all;
   $('#recCount').textContent = kw ? `显示 ${rows.length} / 共 ${all.length} 条记录` : `${all.length} 条记录`;
-  $('#recPath').textContent = 'records.json · 双击查看详情';
+  $('#recPath').textContent = MOBILE ? '点一条记录查看详情' : 'records.json · 双击查看详情';
   const empty = $('#recEmpty');
   empty.textContent = kw ? '没有匹配的记录' : '还没有下载记录。下载完成会自动记录，也可以手动添加。';
   empty.classList.toggle('hidden', rows.length > 0);
@@ -1446,7 +1448,7 @@ function renderRecords() {
     const id = String(r.id || '');
     const cov = S.recCovers[id];
     const ts = typeof r.ts === 'number' ? fmtTs(r.ts) : (r.ts || '');
-    return `<tr class="rec-row" data-id="${esc(id)}" title="双击查看漫画详情">
+    return `<tr class="rec-row" data-id="${esc(id)}" title="${MOBILE ? '点击查看漫画详情' : '双击查看漫画详情'}">
       <td class="cov"><div class="rec-cov">${cov ? `<img src="${cov}" alt="">` : '封面'}</div></td>
       <td class="id">${esc(id)}</td>
       <td class="ttl" title="${esc(r.title || '')}">${esc(r.title || '')}</td>
@@ -1470,6 +1472,22 @@ function closeModal(id) {
   if (id === 'modalSettings') S.settingsOpen = false;
 }
 
+/* 手机端：系统返回键（Java onBackPressed 调用 window.__mBack()）。
+   按「最上层」顺序关闭当前覆盖层；返回 true 表示已消费，false 交给系统（退出到后台）。 */
+function mobileBack() {
+  if (S.watch) { closeWatch(); return true; }
+  if (!$('#ctx').classList.contains('hidden')) { $('#ctx').classList.add('hidden'); return true; }
+  if (!$('#searchPanel').classList.contains('hidden')) { $('#searchPanel').classList.add('hidden'); return true; }
+  if (!$('#modalConfirm').classList.contains('hidden')) { closeModal('modalConfirm'); return true; }
+  if (S.detailAid) { closeDetail(); return true; }
+  if (!$('#modalRecords').classList.contains('hidden')) { closeModal('modalRecords'); return true; }
+  if (!$('#modalSettings').classList.contains('hidden')) { closeModal('modalSettings'); return true; }
+  if (S.searchMode) { exitSearch(); return true; }
+  if (document.body.classList.contains('m-nav-open')) { document.body.classList.remove('m-nav-open'); return true; }
+  return false;
+}
+window.__mBack = mobileBack;
+
 
 /* ---------------------------------------------------------------- 网络（v1.7.0） */
 function renderNetState(net) {
@@ -1477,7 +1495,7 @@ function renderNetState(net) {
   const n = S.net || {};
   const pr = n.proxy || {};
   const txt = $('#netStateText');
-  if (txt) txt.textContent = pr.active ? `当前代理：${pr.url}` : '当前：直连（未使用代理）';
+  if (txt) txt.textContent = pr.active ? `当前代理：${pr.url}` : (MOBILE ? '当前：直连（使用手机网络）' : '当前：直连（未使用代理）');
   const box = $('#netRoute');
   if (!box) return;
   const r = n.route || {};
@@ -2055,6 +2073,12 @@ function bindUI() {
   $('#recBody').addEventListener('click', async (e) => {
     const b = e.target.closest('[data-act="del"]');
     if (!b) {
+      if (MOBILE) {
+        // 手机端没有「双击」：点按记录任意位置直接进入漫画详情
+        const tr1 = e.target.closest('tr.rec-row');
+        if (tr1 && tr1.dataset.id) openDetail(tr1.dataset.id);
+        return;
+      }
       const ttl = e.target.closest('td.ttl');
       if (ttl) {
         const tr0 = ttl.closest('tr.rec-row');

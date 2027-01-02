@@ -108,6 +108,23 @@ body.m-nav-open #mMask { display: block; }
   .ctx button { height: 38px; font-size: 14px; }
   #toast { bottom: 70px; max-width: 88vw; }
   .msg-list { padding: 2px 4px 12px 0; }
+
+  /* 下载记录：手机端改成紧凑列表行（封面 / 相册ID / 标题 / 删除），点整行进漫画详情 */
+  .rec-wrap { max-height: 56vh; overflow-x: hidden; }
+  .rec-table { min-width: 0 !important; width: 100%; table-layout: fixed; }
+  .rec-table thead { display: none; }
+  .rec-table td { padding: 9px 3px; vertical-align: middle; }
+  .rec-table td.cov { width: 56px; padding-left: 8px; }
+  .rec-table td.id { width: 74px; font-size: 11px; color: var(--muted); white-space: normal; word-break: break-all; }
+  .rec-table td.ttl { width: auto; max-width: none !important; white-space: normal; font-size: 13px; line-height: 1.35; font-weight: 500; }
+  .rec-table td:nth-child(4), .rec-table td:nth-child(5), .rec-table td:nth-child(6), .rec-table td.dir { display: none; }
+  .rec-table td:last-child { width: 38px; padding-right: 6px; }
+  .rec-row { height: auto; }
+  .rec-row:active { background: var(--hover); }
+  .rec-table .rec-cov { width: 40px; height: 54px; border-radius: 6px; }
+  .rec-top .btn { height: 32px; padding: 0 10px; font-size: 12.5px; }
+  .rec-search-wrap { flex: 1 1 100%; }
+  .sheet-foot .sub { font-size: 12px; }
 }
 @media (max-width: 380px) {
   .grid { grid-template-columns: repeat(auto-fill, minmax(96px, 1fr)) !important; }

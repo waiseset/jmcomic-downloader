@@ -4,12 +4,15 @@ import android.content.res.AssetManager;
 
 import java.io.BufferedInputStream;
 import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.FileInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
+import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
 import java.util.Locale;
 import java.util.concurrent.ExecutorService;
@@ -111,9 +114,24 @@ public class LocalServer {
                 if (target.startsWith("/__proxy")) {
                     String resp = bridge.proxy(reqText);
                     send(sock.getOutputStream(), 200, "application/json; charset=utf-8", resp.getBytes(StandardCharsets.UTF_8));
+                } else if (target.startsWith("/__op")) {
+                    String resp = bridge.imageOp(reqText);
+                    send(sock.getOutputStream(), 200, "application/json; charset=utf-8", resp.getBytes(StandardCharsets.UTF_8));
                 } else {
                     send(sock.getOutputStream(), 404, "text/plain; charset=utf-8", "not found".getBytes(StandardCharsets.UTF_8));
                 }
+                return;
+            }
+            // GET /__img?p=... 或 /__local?p=...  → 应用目录内的图片文件（观看预览缓存 / 本地已下载漫画）
+            if (target.startsWith("/__img") || target.startsWith("/__local")) {
+                String filePath = queryParam(target, "p");
+                File f = bridge.localFile(filePath);
+                if (f == null) {
+                    send(sock.getOutputStream(), 404, "text/plain; charset=utf-8", "not found".getBytes(StandardCharsets.UTF_8));
+                    return;
+                }
+                byte[] data = readFile(f);
+                send(sock.getOutputStream(), 200, mimeOf(f.getName()), data, "private, max-age=86400");
                 return;
             }
             // GET 静态资源
@@ -144,6 +162,34 @@ public class LocalServer {
         }
     }
 
+    private static String queryParam(String target, String key) {
+        try {
+            int q = target.indexOf('?');
+            if (q < 0) return "";
+            String query = target.substring(q + 1);
+            for (String kv : query.split("&")) {
+                int eq = kv.indexOf('=');
+                String k = eq >= 0 ? kv.substring(0, eq) : kv;
+                if (k.equals(key)) {
+                    String v = eq >= 0 ? kv.substring(eq + 1) : "";
+                    return URLDecoder.decode(v, "UTF-8");
+                }
+            }
+        } catch (Throwable ignored) { }
+        return "";
+    }
+
+    private static byte[] readFile(File f) throws IOException {
+        FileInputStream fis = new FileInputStream(f);
+        try {
+            ByteArrayOutputStream bos = new ByteArrayOutputStream((int) Math.max(1024, f.length()));
+            byte[] buf = new byte[32768];
+            int n;
+            while ((n = fis.read(buf)) > 0) bos.write(buf, 0, n);
+            return bos.toByteArray();
+        } finally { try { fis.close(); } catch (IOException ignored) { } }
+    }
+
     private static String mimeOf(String path) {
         String p = path.toLowerCase(Locale.ROOT);
         if (p.endsWith(".html")) return "text/html; charset=utf-8";
@@ -152,6 +198,9 @@ public class LocalServer {
         if (p.endsWith(".json")) return "application/json; charset=utf-8";
         if (p.endsWith(".png")) return "image/png";
         if (p.endsWith(".jpg") || p.endsWith(".jpeg")) return "image/jpeg";
+        if (p.endsWith(".webp")) return "image/webp";
+        if (p.endsWith(".gif")) return "image/gif";
+        if (p.endsWith(".bmp")) return "image/bmp";
         if (p.endsWith(".svg")) return "image/svg+xml";
         if (p.endsWith(".ico")) return "image/x-icon";
         if (p.endsWith(".woff2")) return "font/woff2";
@@ -159,10 +208,14 @@ public class LocalServer {
     }
 
     private static void send(OutputStream os, int status, String contentType, byte[] body) throws IOException {
+        send(os, status, contentType, body, "no-store");
+    }
+
+    private static void send(OutputStream os, int status, String contentType, byte[] body, String cacheControl) throws IOException {
         String head = "HTTP/1.1 " + status + (status == 200 ? " OK" : " ERR") + "\r\n"
                 + "Content-Type: " + contentType + "\r\n"
                 + "Content-Length: " + body.length + "\r\n"
-                + "Cache-Control: no-store\r\n"
+                + "Cache-Control: " + cacheControl + "\r\n"
                 + "Connection: close\r\n\r\n";
         os.write(head.getBytes(StandardCharsets.UTF_8));
         os.write(body);

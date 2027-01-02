@@ -3,7 +3,7 @@
   'use strict';
 
   var NET = global.JMNet;
-  var VERSION = '2.0.0';
+  var VERSION = '2.1.0';
   var INDEX_KEY = 'jmcomic-mobile-2.0';
   var EXT_IMAGE = /\.(png|jpe?g|webp|gif|bmp)$/i;
 
@@ -44,6 +44,29 @@
     if (e && e.auth) return '登录状态已失效，请重新登录';
     if (/Failed to fetch|NetworkError|网络|超时|timeout/i.test(m)) return m || '网络错误，请检查网络后重试';
     return m;
+  }
+  function localImgUrl(p) { return '/__img?p=' + encodeURIComponent(J(p)); }
+  function localFileUrl(p) { return '/__local?p=' + encodeURIComponent(J(p)); }
+  function hasNativeImg() { try { return !!(NET && NET.hasNativeImg && NET.hasNativeImg()); } catch (e) { return false; } }
+
+  /* 原生图片管线并发闸门：避免同时解码过多大图导致手机内存吃紧 */
+  var NATIVE_MAX = 16, _nativeActive = 0, _nativeQueue = [];
+  function _nativeNext() { var fn = _nativeQueue.shift(); if (fn) { _nativeActive++; fn(); } else _nativeActive = Math.max(0, _nativeActive - 1); }
+  async function runNativeImgOp(req) {
+    await new Promise(function (resolve) { if (_nativeActive < NATIVE_MAX) { _nativeActive++; resolve(); } else _nativeQueue.push(resolve); });
+    try {
+      if (typeof global.__nativeImgHook === 'function') return await global.__nativeImgHook(req);
+      var resp = await fetch('/__op', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(req) });
+      return await resp.json();
+    } finally { _nativeNext(); }
+  }
+  function noteNativeOk(res, urls) {
+    var host = (res && res.cdn) || NET.hostOf(urls && urls[0]);
+    if (host) NET.noteImgSuccess(host);
+  }
+  function noteNativeFail(urls) {
+    var host = NET.hostOf(urls && urls[0]);
+    if (host) NET.noteImgFail(host);
   }
 
   /* ============================================================ 原生文件访问 */
@@ -87,8 +110,8 @@
   function cfgPath() { return J(root(), 'config.json'); }
   function defaultConfig() {
     return {
-      config_ver: 3, accounts: [], out_dir: (info().out || J(root(), 'downloads')), suffix: '.jpg',
-      album_workers: 1, image_threads: 12, photo_threads: 4, skip_exist: true, fav_workers: 4, cover_workers: 4,
+      config_ver: 4, accounts: [], out_dir: (info().out || J(root(), 'downloads')), suffix: '.jpg',
+      album_workers: 2, image_threads: 12, photo_threads: 4, skip_exist: true, fav_workers: 6, cover_workers: 4,
       view_mode: 'grid', sort_mode: 'time_desc', theme: 'light', auto_checkin: true, tray: false, only_new: false,
       last_user: '', net_proxy_mode: 'auto', net_proxy_url: '', net_doh: false, net_doh_url: 'https://doh.pub/dns-query',
       net_timeout: 15, net_auto_route: true, ui_ver: '1.4'
@@ -104,6 +127,14 @@
     if (!cfg.out_dir) cfg.out_dir = def.out_dir;
     if (!Array.isArray(cfg.accounts)) cfg.accounts = [];
     if (['light', 'dark'].indexOf(cfg.theme) < 0) cfg.theme = 'light';
+    // v4：手机端默认从「逐部串行」升级为「部级并发」，并把旧默认值迁移到新默认（保留用户自定义值）
+    var rawVer = (raw && typeof raw.config_ver === 'number') ? raw.config_ver : 0;
+    if (rawVer < 4) {
+      if (Number(cfg.album_workers) === 1 || cfg.album_workers == null || cfg.album_workers === '') cfg.album_workers = 2;
+      if (Number(cfg.fav_workers) === 4 || cfg.fav_workers == null || cfg.fav_workers === '') cfg.fav_workers = 6;
+      cfg.config_ver = 4;
+      try { writeJson(cfgPath(), cfg); } catch (e) { /* ignore */ }
+    }
     CFG = cfg;
     return cfg;
   }
@@ -282,6 +313,8 @@
   /* ============================================================ 封面 / 图片 */
   function coversDir() { return J(root(), 'covers'); }
   function coverFile(aid, size) { return J(coversDir(), String(aid) + (size || '') + '.jpg'); }
+  function previewsDir() { return J(root(), 'previews'); }
+  function previewFile(pid, fn) { return J(previewsDir(), String(pid) + '_' + baseNameNoExt(fn) + '_q86.jpg'); }
   function bytesMime(bytes, filename) {
     if (bytes && bytes.length > 12) {
       if (bytes[0] === 0x89 && bytes[1] === 0x50) return 'image/png';
@@ -296,22 +329,33 @@
     size = size || '';
     var n = ANC();
     var f = coverFile(aid, size);
-    if (exists(f)) {
+    if (exists(f) && countSizeSafe(f) > 200) {
+      if (hasNativeImg()) return { dataUrl: localImgUrl(f), bytes: countSizeSafe(f), local: true };
       try { var b64 = n.readBytes(f); if (b64 && b64.length > 200) { var bytes = NET.b64ToBytes(b64); return { dataUrl: 'data:' + bytesMime(bytes) + ';base64,' + b64, bytes: bytes }; } } catch (e) { /* refetch */ }
+    }
+    /* 原生管线：封面取图在后台 Java 线程完成，直接落盘到 covers/，JS 只拿本地 URL（不再经 base64 来回搬运） */
+    if (hasNativeImg()) {
+      ensureDir(coversDir());
+      var urls = NET.coverUrls(aid, size, 4);
+      var res = null;
+      try { res = await runNativeImgOp({ mode: 'cover', urls: urls, headers: NET.imgHeaders(), dest: f, timeout: 15000 }); } catch (e) { res = { ok: false, error: errMsg(e) }; }
+      if (res && res.ok && res.bytes > 200) { noteNativeOk(res, urls); return { dataUrl: res.url, bytes: res.bytes, local: true }; }
+      noteNativeFail(urls);
+      throw new Error((res && res.error) || '封面下载失败');
     }
     var last = null;
     for (var attempt = 0; attempt < 3; attempt++) {
-      var dom = NET.IMG_DOMAINS[NET.state.imgIdx % NET.IMG_DOMAINS.length];
-      var url = 'https://' + dom + '/media/albums/' + encodeURIComponent(String(aid)) + size + '.jpg';
+      var url = NET.coverUrls(aid, size, 1)[0];
       try {
-        var r = await NET.http({ url: url, method: 'GET', timeout: 12000, headers: { 'User-Agent': NET.UA_API, 'Referer': 'https://comic18j-toto.com/', 'Accept': 'image/avif,image/webp,image/*,*/*;q=0.8' } });
+        var r = await NET.http({ url: url, method: 'GET', timeout: 12000, headers: NET.imgHeaders() });
         if (r.status !== 200 || !r.b64 || r.b64.length < 200) throw new Error('HTTP ' + r.status);
         var bytes = NET.b64ToBytes(r.b64);
         if (bytes.length < 200) throw new Error('封面为空');
         ensureDir(coversDir());
         try { n.writeBytes(f, r.b64); } catch (e) { /* ignore */ }
+        NET.noteImgSuccess(NET.hostOf(url));
         return { dataUrl: 'data:' + bytesMime(bytes) + ';base64,' + r.b64, bytes: bytes };
-      } catch (e) { last = e; NET.state.imgIdx++; await sleep(120); }
+      } catch (e) { last = e; NET.noteImgFail(NET.hostOf(url)); await sleep(120); }
     }
     throw last || new Error('封面下载失败');
   }
@@ -328,7 +372,7 @@
         if (url) out[aid] = url;
       }
     };
-    var ws = []; for (var i = 0; i < Math.min(6, ids.length); i++) ws.push(run());
+    var ws = []; for (var i = 0; i < Math.min(8, ids.length); i++) ws.push(run());
     await Promise.all(ws); return out;
   }
 
@@ -497,6 +541,7 @@
 
   async function downloadAlbumChapters(aid, album, chapters, staging, st, t0) {
     var suffix = extOf(CFG.suffix); var mime = outMimeOf(suffix);
+    var nativeMode = hasNativeImg();
     var perAlbum = Math.max(1, Math.min(32, parseInt(CFG.image_threads, 10) || 12));
     var chImages = [];
     for (var ci = 0; ci < chapters.length; ci++) {
@@ -515,16 +560,25 @@
         var ok = false;
         for (var tryN = 0; tryN < 2 && !ok; tryN++) {
           try {
-            var r = await NET.fetchImageBytes(ch.pid, job.fn);
-            var cv = await decodeImageData(r.bytes, ch.pid, job.fn);
-            var outCv = (mime === 'image/png') ? cv : flatCanvas(cv, '#ffffff');
-            var blob = await canvasBlob(outCv, mime, 0.93);
-            var buf = new Uint8Array(await blob.arrayBuffer());
-            ensureDir(chDir);
-            ANC().writeBytes(dest, NET.bytesToB64(buf));
+            if (nativeMode) {
+              /* 原生管线：Java 线程并发完成 取图→去乱序→转码→写盘，WebView 完全不接触图片字节 */
+              var urls = NET.imgUrls(ch.pid, job.fn, 4);
+              ensureDir(chDir);
+              var res = await runNativeImgOp({ mode: 'download', urls: urls, headers: NET.imgHeaders(), pid: ch.pid, filename: job.fn, dest: dest, suffix: suffix, quality: 93, timeout: 20000 });
+              if (!res || !res.ok) { noteNativeFail(urls); throw new Error((res && res.error) || '图片下载失败'); }
+              noteNativeOk(res, urls);
+            } else {
+              var r = await NET.fetchImageBytes(ch.pid, job.fn);
+              var cv = await decodeImageData(r.bytes, ch.pid, job.fn);
+              var outCv = (mime === 'image/png') ? cv : flatCanvas(cv, '#ffffff');
+              var blob = await canvasBlob(outCv, mime, 0.93);
+              var buf = new Uint8Array(await blob.arrayBuffer());
+              ensureDir(chDir);
+              ANC().writeBytes(dest, NET.bytesToB64(buf));
+            }
             ok = true;
             st.images++;
-            if (st.images % 5 === 0 || st.images === 1) emit('dl_tick', { images: st.images, elapsed: (Date.now() - t0) / 1000 });
+            if (st.images % 3 === 0 || st.images === 1) emit('dl_tick', { images: st.images, elapsed: (Date.now() - t0) / 1000 });
           } catch (e) { if (tryN === 0) await sleep(200); }
         }
         if (!ok) failed++;
@@ -541,10 +595,13 @@
     var t0 = Date.now();
     emit('dl_start', { total: ids.length });
     loadRecords();
-    for (var idx = 0; idx < ids.length; idx++) {
+    var total = parseInt(CFG.album_workers, 10) || 2;
+    var concurrency = Math.max(1, Math.min(6, total, ids.length));
+    var nextIdx = 0;
+    var runOne = async function (idx) {
       var aid = String(ids[idx] || '').replace(/^JM/i, '');
-      if (!aid) { st.fail++; emit('dl_album', { idx: idx, aid: aid, title: '', status: 'fail', n: 0 }); continue; }
-      if (STOP) break;
+      if (!aid) { st.fail++; emit('dl_album', { idx: idx, aid: aid, title: '', status: 'fail', n: 0 }); return; }
+      if (STOP) return;
       var oldRec = RECORDS[aid] || {};
       var title = oldRec.title || '';
       var favIt = FAV_RAW.find(function (x) { return String(x.aid) === aid; });
@@ -553,7 +610,7 @@
       var exDir = '';
       if (CFG.skip_exist) { exDir = albumDirOf(aid); if (!exDir && oldRec.dir && isDir(oldRec.dir)) exDir = oldRec.dir; }
       if (exDir) {
-        st.skip++; emit('dl_album', { idx: idx, aid: aid, title: title || aid, status: 'skip', n: countImages(exDir) }); continue;
+        st.skip++; emit('dl_album', { idx: idx, aid: aid, title: title || aid, status: 'skip', n: countImages(exDir) }); return;
       }
       var album = null, chapters = [], outDir = CFG.out_dir;
       var doneAlbum = false, lastErr = null;
@@ -596,7 +653,16 @@
         st.fail++; st.elapsed = (Date.now() - t0) / 1000;
         emit('dl_album', { idx: idx, aid: aid, title: title || aid, status: 'fail', n: 0 });
       }
-    }
+    };
+    var worker = async function () {
+      while (!STOP) {
+        var my = nextIdx++;
+        if (my >= ids.length) return;
+        try { await runOne(my); } catch (e) { /* runOne 内部已兜底计数 */ }
+      }
+    };
+    var ws = []; for (var w = 0; w < concurrency; w++) ws.push(worker());
+    await Promise.all(ws);
     st.elapsed = (Date.now() - t0) / 1000;
     BUSY = false; STOP = false;
     emit('dl_done', { ok: st.ok, fail: st.fail, skip: st.skip, images: st.images, elapsed: st.elapsed });
@@ -629,6 +695,7 @@
 
   API.boot = async function () {
     loadCfg(); loadRecords(); loadLikes();
+    try { NET.applyCachedRoute(); } catch (e) { /* ignore */ }
     if (String(CFG.ui_ver || '') !== '1.4' && String(CFG.ui_ver || '') !== '1.5') { CFG.ui_ver = '1.4'; saveCfg(); }
     var cached = CFG.last_user ? loadFavCache(CFG.last_user) : [];
     return {
@@ -664,6 +731,12 @@
     CFG.last_user = user; saveCfg();
     var cached = loadFavCache(user); FAV_RAW = cached;
     if (CFG.auto_checkin) { setTimeout(function () { API._doCheckin(true).catch(function () { }); }, 1500); }
+    // 登录后后台自动测速一次（24 小时内测过就跳过），按延迟/可用性重排 API 与图床线路
+    if (CFG.net_auto_route !== false) {
+      var lastRoute = NET.state.route;
+      var stale = !lastRoute || !lastRoute.ts || (Date.now() / 1000 - lastRoute.ts > 12 * 3600) || !lastRoute.image || !lastRoute.image.length;
+      if (stale) setTimeout(function () { API.net_test().then(function (res) { if (res && res.ok && res.net) emit('net_route', { net: res.net }); }).catch(function () { }); }, 1200);
+    }
     return { ok: true, user: user, total: cached.length, favorites: cached.slice(), user_info: USER_INFO };
   };
 
@@ -741,7 +814,8 @@
             emit('fav_progress', { done: Math.min(pages, donePages), pages: pages, count: Object.keys(all).length, total: total });
           }
         };
-        var ws = []; for (var w = 0; w < Math.min(4, pending.length); w++) ws.push(run());
+    var favWorkers = Math.max(1, Math.min(8, parseInt(CFG.fav_workers, 10) || 6));
+    var ws = []; for (var w = 0; w < Math.min(favWorkers, pending.length); w++) ws.push(run());
         await Promise.all(ws);
         pending = next; if (pending.length) await sleep(400);
       }
@@ -959,7 +1033,8 @@
     }
     if (!NET.isAuthed()) return { ok: false, error: '请先登录' };
     try {
-      var raw = await albumRaw(aid, true);
+      // 5 分钟内已取过相册详情（例如刚从详情页点「观看」）就直接复用，免去一次网络往返
+      var raw = await albumRaw(aid, false);
       var chs = chaptersOf(raw, aid);
       var multi = chs.length > 1;
       var chapters = chs.map(function (c, i) {
@@ -980,8 +1055,9 @@
     if (local.length) {
       if (ch >= local.length) return { ok: false, error: '章节不存在' };
       var imgsL = local[ch].images; var outL = {};
+      var useUrl = hasNativeImg();
       for (var i = start; i < Math.min(imgsL.length, start + count); i++) {
-        var u = fileToDataUrl(imgsL[i]); if (u) outL[String(i)] = u;
+        var u = useUrl ? localFileUrl(imgsL[i]) : fileToDataUrl(imgsL[i]); if (u) outL[String(i)] = u;
       }
       return { ok: true, total: imgsL.length, images: outL, local: true };
     }
@@ -998,6 +1074,32 @@
       var total = photo.images.length;
       if (ws.chapters[ch].pages !== total) ws.chapters[ch].pages = total;
       var images = {}, errors = {}, idx = start;
+      if (hasNativeImg()) {
+        /* 原生管线：并发取图 → Java 端解码去乱序 → JPEG 落盘到 previews/ → 返回本地 URL 给 <img> 显示 */
+        ensureDir(previewsDir());
+        var nativeRun = async function () {
+          while (true) {
+            var my = idx++; if (my >= total || my >= start + count) return;
+            var fn = photo.images[my];
+            var pf = previewFile(pid, fn);
+            if (exists(pf) && countSizeSafe(pf) > 800) { images[String(my)] = localImgUrl(pf); continue; }
+            var okN = false, lastN = null;
+            for (var t = 0; t < 2 && !okN; t++) {
+              var urls = NET.imgUrls(pid, fn, 4);
+              try {
+                var res = await runNativeImgOp({ mode: 'preview', urls: urls, headers: NET.imgHeaders(), pid: pid, filename: fn, dest: pf, quality: 86, timeout: 20000 });
+                if (res && res.ok && res.bytes > 200) { images[String(my)] = res.url; noteNativeOk(res, urls); okN = true; }
+                else { noteNativeFail(urls); lastN = new Error((res && res.error) || '图片下载失败'); }
+              } catch (e) { lastN = e; }
+              if (!okN && t === 0) await sleep(150);
+            }
+            if (!okN) errors[String(my)] = errMsg(lastN);
+          }
+        };
+        var nwork = []; for (var nw = 0; nw < Math.min(10, count); nw++) nwork.push(nativeRun());
+        await Promise.all(nwork);
+        return { ok: true, total: total, images: images, errors: errors, local: false };
+      }
       var run = async function () {
         while (true) {
           var my = idx++; if (my >= total || my >= start + count) return;
@@ -1142,29 +1244,17 @@
     loadCfg();
     return {
       proxy: { mode: CFG.net_proxy_mode || 'auto', url: '', system: '', active: false },
-      route: null,
+      route: NET.state.route || null,
       settings: { net_proxy_mode: CFG.net_proxy_mode, net_proxy_url: CFG.net_proxy_url, net_timeout: CFG.net_timeout, net_doh: CFG.net_doh, net_doh_url: CFG.net_doh_url, net_auto_route: CFG.net_auto_route }
     };
   };
   API.net_test = async function (max) {
-    var t0 = Date.now();
-    var probes = NET.API_DOMAINS.map(function (dom) {
-      return (async function () {
-        var s = Date.now();
-        try {
-          var r = await NET.http({ url: 'https://' + dom + '/setting', method: 'GET', timeout: 8000, headers: { 'User-Agent': NET.UA_API, 'Accept': 'application/json, text/plain, */*' } });
-          var ok = r.status === 200; return { domain: dom, ok: ok, ms: Date.now() - s };
-        } catch (e) { return { domain: dom, ok: false, ms: Date.now() - s }; }
-      })();
-    });
-    var rows = await Promise.all(probes);
-    rows.sort(function (a, b) { return (a.ok === b.ok) ? a.ms - b.ms : (a.ok ? -1 : 1); });
-    // 可用域名前置到 API_DOMAINS
-    var avail = rows.filter(function (x) { return x.ok; }).map(function (x) { return x.domain; });
-    if (avail.length) { avail.slice().reverse().forEach(function (d) { var i = NET.API_DOMAINS.indexOf(d); if (i > 0) { NET.API_DOMAINS.splice(i, 1); NET.API_DOMAINS.unshift(d); } }); NET.state.apiIdx = 1; } // apiIdx%len == 1 → 第一个（先用旧索引，保守）
-    NET.state.apiIdx = 0;
-    var net = { proxy: { mode: CFG.net_proxy_mode || 'auto', url: '', system: '', active: false }, route: { ts: Date.now() / 1000, api: rows, image: [], cost_ms: Date.now() - t0 }, settings: API._netSummary().settings };
-    return { ok: true, net: net };
+    try {
+      var route = await NET.netTest({ timeout: 6000 });
+      var net = API._netSummary();
+      net.route = route;
+      return { ok: true, net: net };
+    } catch (e) { return { ok: false, error: friendly(e) }; }
   };
 
   /* ---- 窗口（移动端不适用，全部安全空实现） ---- */

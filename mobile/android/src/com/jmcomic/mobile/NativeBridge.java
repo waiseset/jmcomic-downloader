@@ -4,6 +4,11 @@ import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.ContentValues;
 import android.content.Context;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
+import android.graphics.Canvas;
+import android.graphics.Paint;
+import android.graphics.Rect;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Environment;
@@ -21,15 +26,20 @@ import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
+import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
+import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
+import java.util.Arrays;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import javax.crypto.Cipher;
 import javax.crypto.spec.SecretKeySpec;
@@ -302,6 +312,244 @@ public class NativeBridge {
     @JavascriptInterface
     public void openPath(String path) { toast("目录：" + path); }
 
+    /** 给 LocalServer 用：换取应用目录内的本地文件（图片展示 / 本地观看） */
+    public File localFile(String path) {
+        try {
+            File f = resolve(path);
+            if (f.isFile() && f.length() > 0) return f;
+        } catch (Throwable ignored) { }
+        return null;
+    }
+
+    /* ======================================================================
+     * 原生图片管线（封面 / 在线观看预览 / 下载）
+     * JS 侧只传图片地址列表 + 参数；取图、解码、去乱序、转码、写盘全在 Java 线程完成，
+     * 不再把图片字节 base64 来回搬进 WebView。
+     * ====================================================================== */
+    private static final int SCRAMBLE_220980 = 220980;
+    private static final int SCRAMBLE_268850 = 268850;
+    private static final int SCRAMBLE_421926 = 421926;
+    private final AtomicInteger opCount = new AtomicInteger();
+
+    @JavascriptInterface
+    public boolean hasImageOps() { return true; }
+
+    /** 图片分割数，与 jmcomic JmImageTool.get_num / mobile-net.js scrambleNum 保持一致 */
+    public int scrambleNum(String pidStr, String filename) {
+        long pid;
+        try { pid = Long.parseLong(String.valueOf(pidStr).trim()); } catch (Throwable t) { return 0; }
+        if (pid < SCRAMBLE_220980) return 0;
+        if (pid < SCRAMBLE_268850) return 10;
+        int x = pid < SCRAMBLE_421926 ? 10 : 8;
+        String base = filename == null ? "" : filename.replaceAll("^.*[\\\\/]", "");
+        int dot = base.lastIndexOf('.');
+        if (dot >= 0) base = base.substring(0, dot);
+        String hex = md5(String.valueOf(pid) + base);
+        if (hex == null || hex.isEmpty()) return 0;
+        int last = hex.charAt(hex.length() - 1);
+        return (last % x) * 2 + 2;
+    }
+
+    private static byte[] encodeBitmap(Bitmap bmp, String suffix, int quality) {
+        ByteArrayOutputStream bos = new ByteArrayOutputStream(262144);
+        String suf = suffix == null ? ".jpg" : suffix.toLowerCase(Locale.ROOT);
+        if (".png".equals(suf)) {
+            bmp.compress(Bitmap.CompressFormat.PNG, 100, bos);
+        } else if (".webp".equals(suf)) {
+            if (Build.VERSION.SDK_INT >= 30) bmp.compress(Bitmap.CompressFormat.WEBP_LOSSY, quality, bos);
+            else bmp.compress(Bitmap.CompressFormat.WEBP, quality, bos);
+        } else {
+            bmp.compress(Bitmap.CompressFormat.JPEG, quality, bos);
+        }
+        return bos.toByteArray();
+    }
+
+    private static Bitmap flattenWhite(Bitmap src) {
+        int w = src.getWidth(), h = src.getHeight();
+        Bitmap out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
+        Canvas c = new Canvas(out);
+        c.drawColor(0xFFFFFFFF);
+        c.drawBitmap(src, 0, 0, null);
+        return out;
+    }
+
+    private static Bitmap descramble(Bitmap src, int num) {
+        if (num <= 1 || src == null) return src;
+        int w = src.getWidth(), h = src.getHeight();
+        if (h < num) return src;
+        Bitmap dst = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
+        Canvas cv = new Canvas(dst);
+        int over = h % num, base = h / num;
+        for (int i = 0; i < num; i++) {
+            int move = base, ySrc = h - move * (i + 1) - over, yDst = move * i;
+            if (i == 0) move += over; else yDst += over;
+            if (move <= 0) continue;
+            Rect r1 = new Rect(0, ySrc, w, ySrc + move);
+            Rect r2 = new Rect(0, yDst, w, yDst + move);
+            cv.drawBitmap(src, r1, r2, null);
+        }
+        return dst;
+    }
+
+    private static void applyHeaders(HttpURLConnection conn, JSONObject headers) {
+        if (headers == null) return;
+        java.util.Iterator<String> it = headers.keys();
+        while (it.hasNext()) {
+            String k = it.next();
+            String lk = k.toLowerCase(Locale.ROOT);
+            if (lk.equals("host") || lk.equals("content-length") || lk.equals("connection") || lk.equals("accept-encoding")) continue;
+            conn.setRequestProperty(k, headers.optString(k));
+        }
+    }
+
+    /** GET 原图字节；成功返回 200 响应内容，失败断开连接（避免坏连接留在池里） */
+    private static byte[] fetchImageUrl(String url, JSONObject headers, int timeout) throws Exception {
+        HttpURLConnection conn = null;
+        try {
+            if (!(url.startsWith("https://") || url.startsWith("http://"))) throw new Exception("不支持的地址");
+            conn = (HttpURLConnection) new URL(url).openConnection();
+            conn.setInstanceFollowRedirects(true);
+            conn.setConnectTimeout(6000);
+            conn.setReadTimeout(timeout);
+            conn.setUseCaches(false);
+            conn.setRequestProperty("Accept-Encoding", "identity");
+            applyHeaders(conn, headers);
+            int status = conn.getResponseCode();
+            if (status != 200) throw new IOException("HTTP " + status);
+            InputStream in = conn.getInputStream();
+            try {
+                ByteArrayOutputStream bos = new ByteArrayOutputStream(131072);
+                byte[] buf = new byte[32768];
+                int n;
+                while ((n = in.read(buf)) > 0) bos.write(buf, 0, n);
+                byte[] data = bos.toByteArray();
+                if (data.length < 200) throw new IOException("图片数据为空");
+                return data;
+            } finally { try { in.close(); } catch (Throwable ignored) { } }
+        } catch (Throwable t) {
+            try { if (conn != null) conn.disconnect(); } catch (Throwable ignored) { }
+            if (t instanceof Exception) throw (Exception) t;
+            throw new Exception(String.valueOf(t.getMessage()));
+        }
+    }
+
+    private static void prunePreviews(File dir, int maxFiles) {
+        try {
+            File[] list = dir.listFiles();
+            if (list == null || list.length <= maxFiles) return;
+            final java.util.HashMap<File, Long> mtimes = new java.util.HashMap<>();
+            for (File f : list) mtimes.put(f, f.lastModified());
+            Arrays.sort(list, new Comparator<File>() {
+                @Override public int compare(File a, File b) {
+                    long x = mtimes.get(a), y = mtimes.get(b);
+                    return x < y ? -1 : (x == y ? 0 : 1);
+                }
+            });
+            int keep = (int) (maxFiles * 0.6);
+            for (int i = 0; i < list.length - keep; i++) {
+                if (list[i].isFile()) {
+                    //noinspection ResultOfMethodCallIgnored
+                    list[i].delete();
+                }
+            }
+        } catch (Throwable ignored) { }
+    }
+
+    /**
+     * mode=cover    ：取原图字节写 dest（不做图片解码）
+     * mode=preview  ：取图 → 去乱序 → JPEG(quality) 写入 dest（观看预览缓存）
+     * mode=download ：取图 → 去乱序 → 按 suffix 转码写入 dest（下载）
+     * 返回 {ok:true, path, url, bytes, ms} 或 {ok:false, error}
+     */
+    @JavascriptInterface
+    public String imageOp(String reqJson) {
+        JSONObject out = new JSONObject();
+        long t0 = System.currentTimeMillis();
+        try {
+            JSONObject req = new JSONObject(reqJson);
+            String mode = req.optString("mode", "preview");
+            JSONArray urls = req.optJSONArray("urls");
+            JSONObject headers = req.optJSONObject("headers");
+            String pid = req.optString("pid", "");
+            String filename = req.optString("filename", "");
+            String dest = req.optString("dest", "");
+            int timeout = req.optInt("timeout", 20000);
+            int quality = Math.max(30, Math.min(100, req.optInt("quality", 86)));
+            if (dest.isEmpty()) throw new Exception("缺少输出路径");
+            File f = resolve(dest);
+            String suffix = req.optString("suffix", ".jpg");
+            byte[] raw = null;
+            String lastErr = "";
+            String cdnHost = "";
+            if (urls != null) {
+                for (int i = 0; i < urls.length(); i++) {
+                    String u = urls.optString(i);
+                    if (u == null || u.isEmpty()) continue;
+                    try {
+                        raw = fetchImageUrl(u, headers, timeout);
+                        try { cdnHost = new URL(u).getHost(); } catch (Throwable ignored) { }
+                        break;
+                    }
+                    catch (Throwable te) { lastErr = te.getClass().getSimpleName() + ": " + String.valueOf(te.getMessage()); }
+                }
+            }
+            if (raw == null) throw new Exception("图床请求失败: " + lastErr);
+            File parent = f.getParentFile();
+            if (parent != null && !parent.exists()) parent.mkdirs();
+            byte[] data;
+            if ("cover".equals(mode)) {
+                data = raw;
+                FileOutputStream fo = new FileOutputStream(f, false);
+                try { fo.write(data); } finally { fo.close(); }
+            } else {
+                Bitmap src = BitmapFactory.decodeByteArray(raw, 0, raw.length);
+                if (src == null) throw new Exception("图片解码失败");
+                int num = scrambleNum(pid, filename);
+                Bitmap work = descramble(src, num);
+                Bitmap flat = null;
+                Bitmap toEncode = work;
+                try {
+                    if (!".png".equalsIgnoreCase(suffix)) { flat = flattenWhite(work); toEncode = flat; }
+                    data = encodeBitmap(toEncode, suffix, quality);
+                } finally {
+                    try { if (flat != null && flat != work) flat.recycle(); } catch (Throwable ignored) { }
+                    try { if (work != src) work.recycle(); } catch (Throwable ignored) { }
+                    try { src.recycle(); } catch (Throwable ignored) { }
+                }
+                File tmp = new File(f.getAbsolutePath() + ".tmp");
+                FileOutputStream fo = new FileOutputStream(tmp, false);
+                try { fo.write(data); } finally { fo.close(); }
+                if (f.exists()) {
+                    //noinspection ResultOfMethodCallIgnored
+                    f.delete();
+                }
+                if (!tmp.renameTo(f)) {
+                    copyFile(tmp, f);
+                    //noinspection ResultOfMethodCallIgnored
+                    tmp.delete();
+                }
+                if ("preview".equals(mode)) {
+                    File pdir = f.getParentFile();
+                    if (pdir != null && opCount.incrementAndGet() % 40 == 0) prunePreviews(pdir, 1500);
+                }
+            }
+            out.put("ok", true);
+            out.put("path", f.getAbsolutePath());
+            out.put("url", "/__img?p=" + URLEncoder.encode(f.getAbsolutePath(), "UTF-8"));
+            out.put("cdn", cdnHost);
+            out.put("bytes", f.length());
+            out.put("ms", System.currentTimeMillis() - t0);
+            return out.toString();
+        } catch (Throwable t) {
+            try {
+                out.put("ok", false);
+                out.put("error", t.getClass().getSimpleName() + ": " + String.valueOf(t.getMessage()));
+                out.put("ms", System.currentTimeMillis() - t0);
+                return out.toString();
+            } catch (Throwable ignored) { return "{\"ok\":false,\"error\":\"image op failed\"}"; }
+        }
+    }
+
     /** 代发 HTTPS 请求：返回 {status, b64, setCookies} 或 {error} */
     public String proxy(String reqJson) {
         HttpURLConnection conn = null;
@@ -311,11 +559,13 @@ public class NativeBridge {
             if (!(url.startsWith("https://") || url.startsWith("http://127.0.0.1"))) throw new Exception("不支持的地址");
             String method = req.optString("method", "GET");
             int timeout = req.optInt("timeout", 15000);
+            int connectTimeout = req.optInt("connect_timeout", Math.min(timeout, 6000));
             conn = (HttpURLConnection) new URL(url).openConnection();
             conn.setInstanceFollowRedirects(true);
-            conn.setConnectTimeout(timeout);
+            conn.setConnectTimeout(connectTimeout);
             conn.setReadTimeout(timeout);
             conn.setUseCaches(false);
+            conn.setRequestProperty("Accept-Encoding", "identity");
             conn.setRequestMethod(method);
             JSONObject headers = req.optJSONObject("headers");
             if (headers != null) {
@@ -358,13 +608,13 @@ public class NativeBridge {
             out.put("setCookies", sc);
             return out.toString();
         } catch (Throwable t) {
+            // 失败时断开，避免坏连接留在池里；成功路径不断开，让 HttpURLConnection 复用 keep-alive 连接
+            try { if (conn != null) conn.disconnect(); } catch (Throwable ignored) { }
             try {
                 JSONObject o = new JSONObject();
                 o.put("error", t.getClass().getSimpleName() + ": " + String.valueOf(t.getMessage()));
                 return o.toString();
             } catch (Throwable ignored) { return "{\"error\":\"proxy failed\"}"; }
-        } finally {
-            try { if (conn != null) conn.disconnect(); } catch (Throwable ignored) { }
         }
     }
 

@@ -2,7 +2,7 @@
 """构建安卓手机版 APK（不依赖 Gradle / Android Studio）。
 
 用法:
-    python tools/build_mobile.py            # 生成 dist_mobile/JMComic_v2.0.0.apk
+    python tools/build_mobile.py            # 生成 dist_mobile/JMComic_v<APP_VERSION>.apk
 可选环境变量:
     JM_MOBILE_JDK    JDK 目录（默认 C:\\tmp\\tools\\jdk21\\jdk-21.0.13.1+2）
     JM_MOBILE_BT     build-tools 目录（默认 C:\\tmp\\tools\\build-tools\\android-14）
@@ -31,7 +31,7 @@ if os.path.isfile(_R8_NEW):
 ANDROID_DIR = os.path.join(ROOT, "mobile", "android")
 BUILD = os.path.join(ROOT, "mobile", "build")
 OUT_DIR = os.path.join(ROOT, "dist_mobile")
-APP_VERSION = "2.0.0"
+APP_VERSION = "2.1.0"
 
 
 def run(cmd, env=None, cwd=None, check=True):
@@ -103,7 +103,7 @@ def main():
          "-R", res_zip, "-A", os.path.join(BUILD, "assets"),
          "--java", gen_dir,
          "--min-sdk-version", "26", "--target-sdk-version", "34",
-         "--version-code", "1", "--version-name", APP_VERSION,
+         "--version-code", "3", "--version-name", APP_VERSION,
          "--auto-add-overlay"])
 
     # ---------- 3) javac ----------

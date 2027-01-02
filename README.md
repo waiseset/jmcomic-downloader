@@ -4,7 +4,9 @@
 
 无命令行、无浏览器插件，双击 exe 就能用；账号密码只保存在本机 `config.json`（密码做混淆后落盘），不上传任何服务器。
 
-> **v2.0.0 手机版（Android）**：新增原生安卓应用 `JMComic_v2.0.0.apk`（Android 8.0+，约 120 KB）——一个本地 WebView 壳 + 纯 JavaScript 实现的 JM 客户端，不依赖电脑或服务器。功能与桌面版对齐：发现 / 搜索筛选 / 收藏管理 / 详情与评论 / 点赞 / **上下滑动观看 + 观看进度 + 继续观看** / 下载（真实落盘到手机）/ 下载记录（封面缩略图、搜索、双击看详情）/ 打卡 / 三套主题。已用桌面 Chromium 与 Node 壳服务完成全流程联调，**尚未在真机上实测**。桌面版仍为 v1.7.1。
+> **v2.1.0 手机版（Android）**：手机端全面提速 + 去桌面化。加载与观看改为 **Android 原生图片管线**（Java 端多域名并发取图、平台 Bitmap 解码去乱序、透明 PNG 压平白底，预览图落盘缓存，观看页 `<img>` 直接显示本地文件，不再走 WebView 的 Canvas 同步解码与 data URL，实测 43 页首屏约 1.5 秒、滑动即时），下载同样走原生管线（JPEG q93、并发更高），接口走共享 `HttpURLConnection` 连接池（keep-alive / gzip / 4 域名分流 / 失败换线），观看预取窗口加大、继续观看进度实时落盘。手机端不再显示桌面专用文案与控件（Esc、Ctrl/Shift、双击、右键、滚轮、托盘的设置项等全部隐藏），改为 **系统返回键 / 左上角 ‹ 逐层退出**（观看 → 详情 → 记录 / 设置 → 搜索），下载记录改为手机卡片（单击进详情）。修复观看首图分片错位（计算分片数须用不含扩展名的文件名）。桌面版仍为 v1.7.1。
+>
+> **v2.0.0 手机版（Android）**：首个原生安卓版本 `JMComic_v2.0.0.apk`——本地 WebView 壳 + 纯 JavaScript JM 客户端，不依赖电脑或服务器。已用桌面 Chromium 与 Node 壳服务完成全流程联调，**尚未在真机上实测**。
 >
 > **v1.7.1**：应用图标更新——白底圆角方块上的 **JM 字母放大到图标高度约 42%**（原图标里的 JM 只占右下角一小块，任务栏 / 桌面小尺寸下看不清）；标题栏与登录页的品牌标记同步改版。
 >
@@ -29,15 +31,15 @@
 - 最新版：[Releases](https://github.com/waiseset/jmcomic-downloader/releases/latest) 里的 `JMComicDownloader_v1.7.1.zip`（exe + 使用说明 + 截图）
 - 只要程序本体：同页面的 `JMComicDownloader.exe`，单文件免安装
 - Windows 10/11，无需 Python 环境
-- **手机版（Android 8.0+）**：从 [v2.0.0 发布页](https://github.com/waiseset/jmcomic-downloader/releases/tag/v2.0.0) 下载 `JMComic_Android_v2.0.0.zip`（APK + 使用说明 + 截图）或单独下载 `JMComic_v2.0.0.apk`，传到手机安装（需允许「安装未知来源应用」）
+- **手机版（Android 8.0+）**：从 [v2.1.0 发布页](https://github.com/waiseset/jmcomic-downloader/releases/tag/v2.1.0) 下载 `JMComic_Android_v2.1.0.zip`（APK + 使用说明 + 截图）或单独下载 `JMComic_v2.1.0.apk`，传到手机安装（需允许「安装未知来源应用」）
 
-## 手机版（Android v2.0.0）
+## 手机版（Android v2.1.0）
 
 - 整个应用 = 一个原生 WebView 壳（Java，`mobile/android/`）+ 在页面内运行的 JS 客户端（`mobile/mobile-net.js`、`mobile-api.js`、`mobile-ui.js`、`mobile.css`），界面复用桌面版的 `ui/index.html`、`ui/app.js`、`ui/style.css`。
 - 账号数据、下载文件、观看进度、下载记录都只存在手机的应用私有目录里；不使用任何第三方服务器。
-- 下载：图片用 Chromium Canvas 解码分片（与桌面版 `jmcomic` 的 `JmImageTool` 算法一致，按章节 ID + 不含扩展名的文件名算分片数），经 Android 原生桥写入应用私有目录 `下载目录/漫画名/…`（单话平铺，多话按 `第1话/第2话` 分目录），图片默认转 `.jpg`。
-- 网络：接口 4 个域名轮询故障切换、图床域名自动选择、长连接复用（XHR keep-alive）；支持 401 自动重新登录重试。
-- 观看：详情页点「观看」进入竖向连续滚动，按 12 张/批并发预取、预取窗口 6 页；进度按账号自动保存（`reader_progress.json`），详情页顶部「继续观看」可一键续读；`Esc` 逐层返回。
+- 下载 / 观看图片：**Android 原生图片管线**（`NativeBridge.imageOp`）——Java 端用 `HttpURLConnection` 并发从多个图床域名取图（换线重试），`BitmapFactory` 解码后按与 jmcomic `JmImageTool` 相同的算法去掉分片乱序（按章节 ID + **不含扩展名**的文件名算 MD5 与分片数）；观看页把透明 PNG 压到白底、按合适宽度缩放后以 JPEG q86 写入 `previews/` 缓存并用 `<img>` 本地 URL 显示；下载以 JPEG q93 写入应用私有目录 `下载目录/漫画名/…`（单话平铺，多话按 `第1话/第2话` 分目录）。
+- 网络：接口走共享 `HttpURLConnection`（keep-alive、gzip、4 域名轮询故障切换、失败自动换域名、401 自动重新登录重试），图片与接口分域名并发；观看时同章图片在 Java 线程池里多路并发取回。
+- 观看：详情页点「观看」进入竖向连续滚动（按视口估算懒加载、预取窗口 4 页、每批最多 16 张）；进度按账号自动保存（`reader_progress.json`），详情页顶部「继续观看」可一键续读；**手机上没有 Esc 键**：用左上角「‹ 返回」或系统返回键逐层关闭（观看 → 详情 → 记录 / 设置 → 搜索），界面不再显示桌面键位 / 鼠标操作提示。
 - 已知限制：暂未在真机上实测（仅在桌面 Chromium 390×844 视口 + Node 壳服务中跑通全流程）；导出记录使用应用私有目录，未申请外部存储权限。
 
 | 手机版登录 | 手机版封面宫格 | 手机版详情 | 手机版上下滑动观看 | 手机版下载记录 |
@@ -152,7 +154,7 @@ pip install jmcomic pyinstaller pillow
 python jm_web.py            # 源码直接跑（v1.4 新界面，WebView2）
 python build_web.py         # 打包单文件 exe → dist/JMComicDownloader.exe
 python jm_gui.py            # 旧版 Tk 界面（保留）
-python tools/build_mobile.py  # 安卓 APK → dist_mobile/JMComic_v2.0.0.apk（需 JDK 21 + build-tools 34 + android.jar，路径见脚本顶部）
+python tools/build_mobile.py  # 安卓 APK → dist_mobile/JMComic_v2.1.0.apk（需 JDK 21 + build-tools 34 + android.jar，路径见脚本顶部）
 ```
 
 自检参数（开发用）：

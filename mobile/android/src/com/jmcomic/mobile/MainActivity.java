@@ -75,7 +75,7 @@ public class MainActivity extends Activity {
 
         server = new LocalServer(getAssets(), bridge);
         server.start();
-        web.loadUrl("http://127.0.0.1:" + server.getPort() + "/index.html?v=2.0.0");
+        web.loadUrl("http://127.0.0.1:" + server.getPort() + "/index.html?v=2.1.0");
     }
 
     @Override
@@ -93,13 +93,12 @@ public class MainActivity extends Activity {
     public void onBackPressed() {
         if (web == null) { super.onBackPressed(); return; }
         web.evaluateJavascript(
-            "(function(){var s=window.__state||{};return (s.watch||s.detailAid||s.recordsOpen||s.settingsOpen||s.searchMode)?'1':'0';})()",
+            "(function(){try{if(typeof window.__mBack==='function')return window.__mBack()?'1':'0';}catch(e){}return '0';})()",
             new ValueCallback<String>() {
                 @Override
                 public void onReceiveValue(String value) {
                     if (value != null && value.contains("1")) {
-                        web.evaluateJavascript(
-                            "document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',code:'Escape',bubbles:true}))", null);
+                        // JS 已经逐层处理完（关闭观看 / 详情 / 弹窗 / 抽屉 / 退出搜索等）
                     } else {
                         moveTaskToBack(true);
                     }

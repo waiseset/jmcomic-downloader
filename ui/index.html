@@ -42,7 +42,7 @@
     <div class="brand">
       <span class="mark"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="1.5" y="1.5" width="21" height="21" rx="5.2" fill="#fff" stroke="#18181a" stroke-opacity=".18"/><rect x="4.8" y="4.6" width="14.4" height="2.9" rx="1.2" fill="#18181a"/><rect x="4.8" y="8.1" width="14.4" height="2.9" rx="1.2" fill="#18181a"/><text x="12" y="21.7" text-anchor="middle" font-size="10.6" font-weight="800" font-family="Arial,Helvetica,sans-serif" fill="#18181a">JM</text></svg></span>
       <span class="brand-name">JMComic</span>
- <span class="ver" id="verText">v1.7.1</span>
+ <span class="ver" id="verText">v1.7.2</span>
     </div>
     <div class="tb-center">
       <div class="searchbox" id="searchbox">
@@ -253,6 +253,19 @@
     </div>
   </div>
 
+  <!-- 评论（独立页面，只显示评论） -->
+  <div id="commentsPage" class="cpage hidden">
+    <div class="cpage-top">
+      <button class="icon-btn" id="cpageBack" title="返回"><svg class="ico"><use href="#i-back"/></svg></button>
+      <div class="cpage-head">
+        <div class="cpage-title" id="cpageTitle">评论</div>
+        <div class="cpage-sub" id="cpageSub"></div>
+      </div>
+      <button class="icon-btn" id="cpageRefresh" title="刷新评论"><svg class="ico"><use href="#i-refresh"/></svg></button>
+    </div>
+    <div class="cpage-scroll" id="cpageScroll"><div class="cpage-inner" id="cpageBody"></div></div>
+  </div>
+
   <!-- 下载记录 -->
   <div id="modalRecords" class="modal hidden">
     <div class="sheet wide">
@@ -426,6 +439,25 @@
     </div>
   </div>
 
+  <!-- 通用确认弹窗 -->
+  <div id="modalAsk" class="modal hidden">
+    <div class="sheet" style="width: 420px">
+      <header class="sheet-head">
+        <h2 id="askTitle">请确认</h2>
+        <div class="grow"></div>
+        <button class="icon-btn" id="askX"><svg class="ico"><use href="#i-close"/></svg></button>
+      </header>
+      <div class="confirm-body">
+        <p class="ask-msg" id="askMsg"></p>
+      </div>
+      <footer class="sheet-foot">
+        <div class="grow"></div>
+        <button class="btn" id="askCancel">取消</button>
+        <button class="btn primary danger-solid" id="askOk">确定</button>
+      </footer>
+    </div>
+  </div>
+
   <!-- 登录 -->
   <div id="login" class="login">
     <button id="loginTheme" class="icon-btn login-theme" title="切换深浅色">
@@ -452,7 +484,7 @@
       <button id="loginBtn" class="btn primary block">登 录</button>
       <div id="loginMsg" class="msg"></div>
     </div>
-  <div class="login-foot">账号资料只保存在本机 · 数据来自你登录的 JM 账号 · <span id="loginVer">v1.7.1</span></div>
+  <div class="login-foot">账号资料只保存在本机 · 数据来自你登录的 JM 账号 · <span id="loginVer">v1.7.2</span></div>
   </div>
 
   <div id="toast" class="toast"></div>

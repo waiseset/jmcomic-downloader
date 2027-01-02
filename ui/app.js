@@ -83,7 +83,7 @@ const S = {
   searchOrder: 'mr',
   progress: {},
   comments: {},
-  commentsOpen: {},
+  commentsAid: '',
   recCovers: {},
   recKeyword: '',
 };
@@ -439,7 +439,7 @@ function cardHtml(it) {
   const cover = S.covers.get(aid);
   return `<div class="card ${checked ? 'checked' : ''} ${it.downloaded ? 'done' : ''} ${S.detailAid === aid ? 'current' : ''}" data-aid="${aid}">
     <div class="cover-wrap" data-cover="${aid}">${cover ? `<img class="cover" src="${cover}" alt="">` : ''}</div>
-    <button class="star ${it.is_fav ? 'on' : ''}" data-act="fav" title="${it.is_fav ? '取消收藏' : '收藏'}"><svg class="ico"><use href="#i-star"/></svg></button>
+    <button class="star ${it.is_fav ? 'on' : ''}" data-act="fav" title="${it.is_fav ? '已收藏' : '收藏'}"><svg class="ico"><use href="#i-star"/></svg></button>
     <div class="checkmark" data-act="check" title="${MOBILE ? '勾选' : '勾选（Shift 连续）'}"><svg><use href="#i-check"/></svg></div>
     <div class="done-tag">已下载</div>
     <div class="title">${esc(it.title || it.aid)}</div>
@@ -460,7 +460,7 @@ function listRowHtml(it) {
       <span class="t">${esc(it.title || it.aid)}</span>
       <span class="muted t">${esc(it.author || '')}</span>
       <span class="muted">${esc(it.category || '')}</span>
-      <button class="star ${it.is_fav ? 'on' : ''}" data-act="fav" title="${it.is_fav ? '取消收藏' : '收藏'}"><svg class="ico"><use href="#i-star"/></svg></button>
+      <button class="star ${it.is_fav ? 'on' : ''}" data-act="fav" title="${it.is_fav ? '已收藏' : '收藏'}"><svg class="ico"><use href="#i-star"/></svg></button>
       <span class="state ${it.downloaded ? 'done' : ''}">${it.downloaded ? '已下载' : '未下载'}</span>
     </div>`;
 }
@@ -660,8 +660,8 @@ async function toggleFav(aid) {
   reindex();
   S.favRev = (S.favRev || 0) + 1;
   refreshDownloadedFlags();
-  if (S.detail && S.detail.id === aid) S.detail.is_fav = isFav;
-  if (S.detailAid === aid) updateDetailFav();
+  if (S.detail && String(S.detail.id) === String(aid)) S.detail.is_fav = isFav;
+  if (String(S.detailAid) === String(aid)) updateDetailFav();
   renderAll();
   if (isFav && !visibleItems().some((x) => x.aid === aid)) {
     toast('已收藏（被当前排序或筛选隐藏，切到「全部收藏」可查看）', 3600);
@@ -726,53 +726,65 @@ function commentHtml(c) {
   </div>`;
 }
 
-function renderDetailComments(scroll) {
-  const d = S.detail;
-  const box = $('#dComments');
-  if (!d || !box) return;
-  const st = S.comments[d.id] || { items: [], page: 0, pages: 1, total: 0, loading: false };
-  let html = `<div class="detail-comments"><div class="dc-head"><span>评论</span><span class="sub">${st.total ? '共 ' + st.total + ' 条' : ''}</span></div>`;
-  if (st.loading && !st.items.length) html += '<div class="dc-empty">正在加载评论…</div>';
-  else if (!st.items.length) html += '<div class="dc-empty">还没有评论</div>';
-  else html += st.items.map(commentHtml).join('');
+/* 评论：独立页面（只有评论列表），从详情「查看评论」进入 */
+function renderCommentsPage() {
+  const aid = S.commentsAid;
+  const body = $('#cpageBody');
+  if (!aid || !body) return;
+  const st = S.comments[aid] || { items: [], page: 0, pages: 1, total: 0, loading: false };
+  const d = (S.detail && String(S.detail.id) === String(aid)) ? S.detail : null;
+  const it = findItem(aid);
+  const title = (d && d.name) || (it && it.title) || ('#' + aid);
+  $('#cpageSub').textContent = title + (st.total ? ' · 共 ' + st.total + ' 条评论' : '');
+  let html = '';
+  if (st.loading && !st.items.length) html = '<div class="dc-empty">正在加载评论…</div>';
+  else if (st.error && !st.items.length) html = `<div class="dc-empty">加载失败：${esc(st.error)}</div>`;
+  else if (!st.items.length) html = '<div class="dc-empty">还没有评论</div>';
+  else html = st.items.map(commentHtml).join('');
   if (st.page < st.pages) html += `<button class="btn dc-more" id="dcMore">加载更多评论（${st.page}/${st.pages}）</button>`;
-  html += '</div>';
-  box.innerHTML = html;
-  if (scroll) box.scrollIntoView({ block: 'start', behavior: 'smooth' });
+  else if (st.items.length) html += '<div class="dc-end">已经到底了</div>';
+  body.innerHTML = html;
 }
 
-async function loadComments(aid, page = 1) {
+function openComments(aid) {
+  if (!aid || !api()) return;
+  aid = String(aid);
+  S.commentsAid = aid;
+  if (!S.comments[aid]) S.comments[aid] = { items: [], page: 0, pages: 1, total: 0, loading: false };
+  $('#commentsPage').classList.remove('hidden');
+  renderCommentsPage();
+  $('#cpageScroll').scrollTop = 0;
+  loadComments(aid, 1, true);
+}
+
+function closeComments() {
+  S.commentsAid = '';
+  const p = $('#commentsPage');
+  if (p) p.classList.add('hidden');
+}
+
+async function loadComments(aid, page = 1, fresh = false) {
   const st = S.comments[aid] || { items: [], page: 0, pages: 1, total: 0, loading: false };
   if (st.loading) return;
   st.loading = true;
+  st.error = '';
   S.comments[aid] = st;
-  if (S.detail && String(S.detail.id) === String(aid)) renderDetailComments(false);
+  if (S.commentsAid === String(aid)) renderCommentsPage();
   let r;
   try { r = await api().comments(aid, page); } catch (e) { r = { ok: false, error: String(e) }; }
   st.loading = false;
   if (!r || !r.ok) {
-    toast((r && r.error) || '加载评论失败');
-    if (S.detail && String(S.detail.id) === String(aid)) renderDetailComments(false);
+    st.error = (r && r.error) || '加载评论失败';
+    toast(st.error);
+    if (S.commentsAid === String(aid)) renderCommentsPage();
     return;
   }
-  st.items = page <= 1 ? (r.items || []) : st.items.concat(r.items || []);
+  if (fresh || page <= 1) st.items = r.items || [];
+  else st.items = st.items.concat(r.items || []);
   st.page = r.page || page;
   st.pages = r.pages || 1;
   st.total = r.total || 0;
-  if (S.detail && String(S.detail.id) === String(aid)) renderDetailComments(false);
-}
-
-function viewComments(aid) {
-  S.commentsOpen[aid] = true;
-  const st = S.comments[aid];
-  if (!st || !st.items || !st.items.length) {
-    S.comments[aid] = { items: [], page: 0, pages: 1, total: 0, loading: false };
-    loadComments(aid, 1).then(() => {
-      const box = $('#dComments');
-      if (box) box.scrollIntoView({ block: 'start', behavior: 'smooth' });
-    });
-  }
-  renderDetailComments(true);
+  if (S.commentsAid === String(aid)) renderCommentsPage();
 }
 
 function updateDetailLike() {
@@ -844,20 +856,22 @@ function renderDetail() {
   html += `<div class="detail-actions">
       <button class="btn primary" data-dact="download"><svg class="ico"><use href="#i-download"/></svg>下载这部</button>
       <button class="btn" data-dact="watch"><svg class="ico"><use href="#i-play"/></svg>${prog ? '继续观看' : '观看'}</button>
-      <button class="btn" data-dact="fav"><svg class="ico"><use href="#i-star"/></svg>${d.is_fav ? '取消收藏' : '收藏'}</button>
-      <button class="btn" data-dact="open"><svg class="ico"><use href="#i-folder"/></svg>${MOBILE ? '存储位置' : '打开目录'}</button>
+      <button class="btn${d.is_fav ? ' fav-on' : ''}" data-dact="fav" title="${d.is_fav ? '已收藏，点击取消收藏' : '收藏这部漫画'}"><svg class="ico"><use href="#i-star"/></svg>${d.is_fav ? '已收藏' : '收藏'}</button>
+      <button class="btn" data-dact="open" title="打开本地目录"><svg class="ico"><use href="#i-folder"/></svg>打开目录</button>
+      ${d.downloaded ? '<button class="btn danger" data-dact="delete" title="删除本地图片文件"><svg class="ico"><use href="#i-trash"/></svg>删除本地</button>' : ''}
       <button class="btn ${d.liked ? 'liked' : ''}" data-dact="like" id="dLikeBtn"><svg class="ico"><use href="#i-like"/></svg>${d.liked ? '已点赞' : '点赞'}${likeN}</button>
       <button class="btn" data-dact="comments" id="dCommentsBtn"><svg class="ico"><use href="#i-comment"/></svg>查看评论${d.comments ? ' · ' + d.comments : ''}</button>
-    </div>
-    <div id="dComments"></div>`;
+    </div>`;
   $('#detailBody').innerHTML = html;
-  if (S.commentsOpen[d.id]) renderDetailComments(false);
 }
 function updateDetailFav() {
   const d = S.detail;
   if (!d) return;
   const btn = $('#detailBody [data-dact="fav"]');
-  if (btn) btn.innerHTML = `<svg class="ico"><use href="#i-star"/></svg>${d.is_fav ? '取消收藏' : '收藏'}`;
+  if (!btn) return;
+  btn.classList.toggle('fav-on', !!d.is_fav);
+  btn.title = d.is_fav ? '已收藏，点击取消收藏' : '收藏这部漫画';
+  btn.innerHTML = `<svg class="ico"><use href="#i-star"/></svg>${d.is_fav ? '已收藏' : '收藏'}`;
 }
 function closeDetail() {
   S.detailAid = '';
@@ -1467,6 +1481,7 @@ async function openRecordsModal() {
   renderAll();
 }
 function closeModal(id) {
+  if (id === 'modalAsk') { closeAsk(false); return; }
   $('#' + id).classList.add('hidden');
   if (id === 'modalRecords') S.recordsOpen = false;
   if (id === 'modalSettings') S.settingsOpen = false;
@@ -1479,6 +1494,8 @@ function mobileBack() {
   if (!$('#ctx').classList.contains('hidden')) { $('#ctx').classList.add('hidden'); return true; }
   if (!$('#searchPanel').classList.contains('hidden')) { $('#searchPanel').classList.add('hidden'); return true; }
   if (!$('#modalConfirm').classList.contains('hidden')) { closeModal('modalConfirm'); return true; }
+  if (!$('#modalAsk').classList.contains('hidden')) { closeAsk(false); return true; }
+  if (!$('#commentsPage').classList.contains('hidden')) { closeComments(); return true; }
   if (S.detailAid) { closeDetail(); return true; }
   if (!$('#modalRecords').classList.contains('hidden')) { closeModal('modalRecords'); return true; }
   if (!$('#modalSettings').classList.contains('hidden')) { closeModal('modalSettings'); return true; }
@@ -1608,9 +1625,10 @@ function showCtx(ev, aid) {
   const items = [
     ['下载这部', 'download'],
     ['观看', 'watch'],
-    [it.is_fav ? '取消收藏' : '收藏', 'fav'],
+    [it.is_fav ? '已收藏' : '收藏', 'fav'],
     ['sep'],
     ['打开目录', 'open'],
+    ...(it.downloaded ? [['删除本地漫画', 'deleteLocal']] : []),
     ['复制标题', 'copyTitle'],
     ['复制相册ID', 'copyId'],
     ['sep'],
@@ -1637,7 +1655,8 @@ async function ctxAction(act) {
   if (act === 'download') startDownload([aid]);
   else if (act === 'watch') openWatch(aid, it.title);
   else if (act === 'fav') toggleFav(aid);
-  else if (act === 'open') api().open_path('album', aid);
+  else if (act === 'open') openPath('album', aid);
+  else if (act === 'deleteLocal') deleteLocalAlbum(aid);
   else if (act === 'copyTitle') api().copy_text(it.title || aid);
   else if (act === 'copyId') api().copy_text(aid);
   else if (act === 'mark') {
@@ -1649,6 +1668,78 @@ async function ctxAction(act) {
     if (S.recordsOpen) renderRecords();
     toast('已标记为已下载');
   }
+}
+
+/* ---------------------------------------------------------------- 打开目录 / 通用确认 / 删除本地 */
+function openPath(kind, aid) {
+  if (!api()) return;
+  Promise.resolve(api().open_path(kind, aid)).then((r) => {
+    if (r && r.ok === false) toast(r.error || '目录不存在（可能还未下载）');
+  }).catch((e) => toast(String(e)));
+}
+
+function askConfirm(opts) {
+  return new Promise((resolve) => {
+    const m = $('#modalAsk');
+    const ok = $('#askOk');
+    $('#askTitle').textContent = opts.title || '请确认';
+    $('#askMsg').textContent = opts.message || '';
+    ok.textContent = opts.okText || '确定';
+    ok.classList.toggle('danger-solid', opts.danger !== false);
+    m.classList.remove('hidden');
+    const done = (v) => {
+      m.classList.add('hidden');
+      ok.onclick = null;
+      $('#askCancel').onclick = null;
+      $('#askX').onclick = null;
+      m._askDone = null;
+      resolve(v);
+    };
+    m._askDone = done;
+    ok.onclick = () => done(true);
+    $('#askCancel').onclick = () => done(false);
+    $('#askX').onclick = () => done(false);
+  });
+}
+
+function closeAsk(v) {
+  const m = $('#modalAsk');
+  if (m && !m.classList.contains('hidden') && m._askDone) m._askDone(!!v);
+}
+
+async function deleteLocalAlbum(aid) {
+  if (!aid || !api()) return;
+  aid = String(aid);
+  const d = (S.detail && String(S.detail.id) === aid) ? S.detail : null;
+  const it = findItem(aid) || {};
+  const name = (d && d.name) || it.title || ('#' + aid);
+  const yes = await askConfirm({
+    title: '删除本地漫画',
+    message: `确定删除《${name}》的本地图片吗？\n\n删除后会从磁盘移除已下载的图片文件，并去掉下载记录；收藏与观看进度不受影响，之后仍可重新下载或观看。`,
+    okText: '删除',
+    danger: true,
+  });
+  if (!yes) return;
+  let r;
+  try { r = await api().delete_local(aid); } catch (e) { r = { ok: false, error: String(e) }; }
+  if (!r || !r.ok) { toast((r && r.error) || '删除失败'); return; }
+  S.records = r.items || (S.records || []).filter((x) => String(x.id) !== aid);
+  S.recordIds = new Set(S.records.map((x) => String(x.id)));
+  [...S.favorites, ...S.searchItems, ...(S.discover.items || []), ...(S.watchList.items || []),
+   ...(S.rank.items || [])].forEach((x) => { if (x && String(x.aid) === aid) x._legacyDone = false; });
+  if (S.detail && String(S.detail.id) === aid) {
+    S.detail.downloaded = false;
+    S.detail.dir = '';
+    const badge = $('#detailBody .badge');
+    if (badge) { badge.className = 'badge warn'; badge.textContent = '未下载'; }
+    const del = $('#detailBody [data-dact="delete"]');
+    if (del) del.remove();
+  }
+  refreshDownloadedFlags();
+  renderAll();
+  if (S.recordsOpen) renderRecords();
+  const n = Number(r.images) || 0;
+  toast(n ? `已删除本地漫画（${n} 张图片）` : '已删除本地漫画');
 }
 
 /* ---------------------------------------------------------------- 登录 */
@@ -1714,6 +1805,7 @@ async function logout() {
   S.recordIds = new Set();
   S.discover.items = []; S.watchList.items = []; S.rank.items = []; S.msgs.items = [];
   closeDetail();
+  closeComments();
   showLogin();
   renderAccount();
 }
@@ -1932,16 +2024,23 @@ function bindUI() {
     if (act === 'download') startDownload([aid]);
     else if (act === 'watch' || act === 'resume') openWatch(aid, (S.detail && S.detail.name) || aid);
     else if (act === 'fav') toggleFav(aid);
-    else if (act === 'open') api().open_path('album', aid);
+    else if (act === 'open') openPath('album', aid);
+    else if (act === 'delete') deleteLocalAlbum(aid);
     else if (act === 'like') likeDetail(aid);
-    else if (act === 'comments') viewComments(aid);
+    else if (act === 'comments') openComments(aid);
   });
-  $('#detailBody').addEventListener('click', (e) => {
+
+  // 评论页
+  $('#cpageBack').addEventListener('click', closeComments);
+  $('#cpageRefresh').addEventListener('click', () => {
+    if (S.commentsAid) loadComments(S.commentsAid, 1, true);
+  });
+  $('#cpageBody').addEventListener('click', (e) => {
     if (!e.target.closest('#dcMore')) return;
-    const d = S.detail;
-    if (!d || !api()) return;
-    const st = S.comments[d.id];
-    loadComments(d.id, ((st && st.page) || 1) + 1);
+    const aid = S.commentsAid;
+    if (!aid || !api()) return;
+    const st = S.comments[aid];
+    loadComments(aid, ((st && st.page) || 1) + 1);
   });
 
   // 观看
@@ -1983,6 +2082,8 @@ function bindUI() {
       if (!$('#ctx').classList.contains('hidden')) { $('#ctx').classList.add('hidden'); return; }
       if (!$('#searchPanel').classList.contains('hidden')) { $('#searchPanel').classList.add('hidden'); return; }
       if (!$('#modalConfirm').classList.contains('hidden')) { closeModal('modalConfirm'); return; }
+      if (!$('#modalAsk').classList.contains('hidden')) { closeAsk(false); return; }
+      if (!$('#commentsPage').classList.contains('hidden')) { closeComments(); return; }
       if (S.detailAid) { closeDetail(); return; }
       if (!$('#modalRecords').classList.contains('hidden')) { closeModal('modalRecords'); return; }
       if (!$('#modalSettings').classList.contains('hidden')) { closeModal('modalSettings'); return; }
@@ -2118,8 +2219,8 @@ function bindUI() {
     if (!c) return;
     setTheme(c.dataset.theme, false);
   });
-  $('#setOpenOut').addEventListener('click', () => api().open_path('out'));
-  $('#setOpenCovers').addEventListener('click', () => api().open_path('covers'));
+  $('#setOpenOut').addEventListener('click', () => openPath('out'));
+  $('#setOpenCovers').addEventListener('click', () => openPath('covers'));
   $('#setClearCovers').addEventListener('click', async () => {
     const r = await api().clear_covers();
     if (r.ok) { S.covers.clear(); toast('封面缓存已清空'); if (S.view === 'grid') renderContent(); }
@@ -2289,8 +2390,8 @@ async function boot() {
   S.records = b.records || [];
   S.recordIds = new Set(S.records.map((x) => String(x.id)));
   setTheme(S.theme, false);
-  $('#verText').textContent = 'v' + (b.version || '1.7.1');
-  $('#loginVer').textContent = 'v' + (b.version || '1.7.1');
+  $('#verText').textContent = 'v' + (b.version || '1.7.2');
+  $('#loginVer').textContent = 'v' + (b.version || '1.7.2');
   syncAccounts();
   bindUI();
   if (b.last_user) {
@@ -2308,7 +2409,7 @@ async function boot() {
 }
 
 window.__state = S;
-window.__ui = { openDetail, closeDetail, openWatch, closeWatch, openRecordsModal, closeModal, loadComments, watchGoto, runNetTest, renderNetState };
+window.__ui = { openDetail, closeDetail, openWatch, closeWatch, openRecordsModal, closeModal, openComments, closeComments, loadComments, deleteLocalAlbum, askConfirm, watchGoto, runNetTest, renderNetState, renderDetail, updateDetailFav };
 
 window.addEventListener('pywebviewready', () => {
   boot().catch((e) => {

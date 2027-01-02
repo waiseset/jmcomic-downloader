@@ -31,7 +31,7 @@ if os.path.isfile(_R8_NEW):
 ANDROID_DIR = os.path.join(ROOT, "mobile", "android")
 BUILD = os.path.join(ROOT, "mobile", "build")
 OUT_DIR = os.path.join(ROOT, "dist_mobile")
-APP_VERSION = "2.1.0"
+APP_VERSION = "2.2.0"
 
 
 def run(cmd, env=None, cwd=None, check=True):
@@ -103,7 +103,7 @@ def main():
          "-R", res_zip, "-A", os.path.join(BUILD, "assets"),
          "--java", gen_dir,
          "--min-sdk-version", "26", "--target-sdk-version", "34",
-         "--version-code", "3", "--version-name", APP_VERSION,
+         "--version-code", "4", "--version-name", APP_VERSION,
          "--auto-add-overlay"])
 
     # ---------- 3) javac ----------

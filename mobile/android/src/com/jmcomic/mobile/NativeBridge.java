@@ -4,6 +4,7 @@ import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.ContentValues;
 import android.content.Context;
+import android.content.Intent;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.Canvas;
@@ -14,6 +15,7 @@ import android.os.Build;
 import android.os.Environment;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.StrictMode;
 import android.provider.MediaStore;
 import android.util.Base64;
 import android.webkit.JavascriptInterface;
@@ -168,8 +170,15 @@ public class NativeBridge {
     }
 
     @JavascriptInterface
-    public void delete(String path) {
-        try { deleteRec(resolve(path)); } catch (Throwable ignored) { }
+    public boolean delete(String path) {
+        try {
+            File f = resolve(path);
+            String cp = f.getCanonicalPath();
+            // 绝不删除应用根目录或外部下载根目录本身
+            if (cp.equals(rootDir.getCanonicalPath()) || cp.equals(extDir.getCanonicalPath())) return false;
+            deleteRec(f);
+            return !f.exists();
+        } catch (Throwable t) { return false; }
     }
 
     private static void deleteRec(File f) {
@@ -309,8 +318,66 @@ public class NativeBridge {
         try { out.write(content.getBytes(StandardCharsets.UTF_8)); } finally { out.close(); }
     }
 
+    /** 打开目录：弹出系统「打开方式」选择器，由用户选择文件管理器等应用打开 */
     @JavascriptInterface
-    public void openPath(String path) { toast("目录：" + path); }
+    public void openPath(String path) {
+        final String p;
+        try {
+            File f = resolve(path);
+            if (!f.isDirectory()) { toast("目录不存在（可能还未下载）"); return; }
+            p = f.getCanonicalPath();
+        } catch (Throwable t) { toast("目录不存在（可能还未下载）"); return; }
+        main.post(new Runnable() { @Override public void run() { openDirChooser(p); } });
+    }
+
+    private void openDirChooser(String dir) {
+        StrictMode.VmPolicy old = StrictMode.getVmPolicy();
+        try {
+            // 旧式 file:// 目录给第三方文件管理器时，临时放宽 FileUriExposure 检查
+            StrictMode.setVmPolicy(new StrictMode.VmPolicy.Builder().build());
+            Uri uri = Uri.fromFile(new File(dir));
+            try {
+                Intent i = new Intent(Intent.ACTION_VIEW);
+                i.setDataAndType(uri, "resource/folder");
+                i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                Intent c = Intent.createChooser(i, "选择打开方式");
+                c.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                ctx.startActivity(c);
+                return;
+            } catch (Throwable ignored) { }
+            try {
+                Intent i = new Intent(Intent.ACTION_VIEW);
+                i.setDataAndType(uri, "*/*");
+                i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                Intent c = Intent.createChooser(i, "选择打开方式");
+                c.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                ctx.startActivity(c);
+                return;
+            } catch (Throwable ignored) { }
+            // 兜底：DocumentsProvider 目录 URI（部分 ROM 的文件管理器接受）
+            File primary = Environment.getExternalStorageDirectory();
+            if (primary != null) {
+                String dp = new File(dir).getCanonicalPath();
+                String pp = primary.getCanonicalPath();
+                if (dp.startsWith(pp + "/")) {
+                    String rel = dp.substring(pp.length() + 1);
+                    Uri docUri = Uri.parse("content://com.android.externalstorage.documents/document/primary%3A" + Uri.encode(rel));
+                    Intent i = new Intent(Intent.ACTION_VIEW);
+                    i.setDataAndType(docUri, "vnd.android.document/directory");
+                    i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                    Intent c = Intent.createChooser(i, "选择打开方式");
+                    c.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    ctx.startActivity(c);
+                    return;
+                }
+            }
+            toast("没有可用的文件管理器，目录：" + dir);
+        } catch (Throwable t) {
+            toast("没有可用的文件管理器，目录：" + dir);
+        } finally {
+            try { StrictMode.setVmPolicy(old); } catch (Throwable ignored) { }
+        }
+    }
 
     /** 给 LocalServer 用：换取应用目录内的本地文件（图片展示 / 本地观看） */
     public File localFile(String path) {

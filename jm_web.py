@@ -15,11 +15,12 @@ import html as _html
 import asyncio
 import threading
 import traceback
+import shutil
 
 import jm_gui as core
 import jm_net as net
 
-APP_VERSION = "1.7.1"
+APP_VERSION = "1.7.2"
 TITLE = "JMComic 收藏下载器"
 
 VERSION = APP_VERSION
@@ -1484,6 +1485,32 @@ class Bridge:
             pass
         self.records = {}
         return {"ok": True, "items": []}
+
+    def delete_local(self, aid):
+        """删除某部漫画在本机的下载目录（只允许下载目录内的子目录），同时移除下载记录。"""
+        aid = str(aid or "")
+        if not aid:
+            return {"ok": False, "error": "缺少相册ID"}
+        out = os.path.abspath(self._out_dir())
+        d = os.path.abspath(self._album_dir(aid))
+        try:
+            if os.path.commonpath([out, d]) != out or d == out:
+                return {"ok": False, "error": "目录不在下载目录内，已拒绝删除"}
+        except Exception:
+            return {"ok": False, "error": "路径无效"}
+        if not os.path.isdir(d):
+            return {"ok": False, "error": "没有找到本地漫画目录"}
+        images = core.count_images(d)
+        try:
+            shutil.rmtree(d)
+        except Exception as e:
+            return {"ok": False, "error": "删除失败：%s" % e}
+        try:
+            core.remove_records([aid])
+        except Exception:
+            pass
+        self.records = core.load_records()
+        return {"ok": True, "removed": d, "images": images, "items": self._records_list()}
 
     def records_mark(self, aids):
         for aid in [str(a) for a in (aids or [])]:

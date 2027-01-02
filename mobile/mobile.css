@@ -130,3 +130,11 @@ body.m-nav-open #mMask { display: block; }
   .grid { grid-template-columns: repeat(auto-fill, minmax(96px, 1fr)) !important; }
   #toolbar { gap: 6px 5px; }
 }
+
+@media (max-width: 900px) {
+  .cpage-top { height: 46px; padding: 0 6px; gap: 4px; }
+  .cpage-title { font-size: 14px; }
+  .cpage-scroll { padding: 2px 12px 24px; }
+  .cpage .dc-item { padding: 10px 2px; }
+  .cpage .dc-body { font-size: 13px; }
+}

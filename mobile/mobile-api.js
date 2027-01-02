@@ -3,7 +3,7 @@
   'use strict';
 
   var NET = global.JMNet;
-  var VERSION = '2.1.0';
+  var VERSION = '2.2.0';
   var INDEX_KEY = 'jmcomic-mobile-2.0';
   var EXT_IMAGE = /\.(png|jpe?g|webp|gif|bmp)$/i;
 
@@ -83,7 +83,7 @@
   function exists(p) { try { return !!ANC().exists(J(p)); } catch (e) { return false; } }
   function isDir(p) { try { return !!ANC().isDir(J(p)); } catch (e) { return false; } }
   function ensureDir(p) { try { ANC().mkdirs(J(p)); return true; } catch (e) { return false; } }
-  function deletePath(p) { try { ANC().delete(J(p)); } catch (e) { /* ignore */ } }
+  function deletePath(p) { try { var n = ANC(); if (!n || !n.delete) return false; var r = n.delete(J(p)); return r !== false; } catch (e) { return false; } }
   function listDir(p) {
     try { var n = ANC(); var s = n.listDir(J(p)); var a = JSON.parse(s || '[]'); return Array.isArray(a) ? a : []; } catch (e) { return []; }
   }
@@ -767,9 +767,34 @@
   API.choose_dir = function () { return { path: CFG.out_dir }; };
   API.open_path = function (kind, aid) {
     var dir = kind === 'covers' ? coversDir() : (aid ? albumDirOf(aid) : CFG.out_dir);
-    if (!dir || !exists(dir)) return { ok: false, error: '目录不存在' };
-    try { if (ANC().toast) ANC().toast('目录：' + dir); } catch (e) { /* ignore */ }
+    if (!dir || !exists(dir)) return { ok: false, error: '目录不存在（可能还未下载）' };
+    try {
+      if (ANC() && ANC().openPath) ANC().openPath(J(dir));
+      else if (ANC() && ANC().toast) ANC().toast('目录：' + dir);
+    } catch (e) { /* ignore */ }
     return { ok: true, path: dir };
+  };
+
+  /* 删除某部漫画的本地下载（只允许删除下载目录内的子目录），并移除下载记录；收藏与观看进度不受影响 */
+  API.delete_local = function (aid) {
+    aid = String(aid || '').trim(); if (!aid) return { ok: false, error: '缺少相册ID' };
+    loadCfg(); loadRecords();
+    var dir = albumDirOf(aid);
+    var rec = RECORDS[aid];
+    if (!dir && rec && rec.dir && isDir(rec.dir)) dir = rec.dir;
+    if (!dir || !isDir(dir)) return { ok: false, error: '没有找到本地漫画目录' };
+    var norm = function (p) { return J(p).replace(/\/+$/, ''); };
+    var out = norm(CFG.out_dir);
+    var d = norm(dir);
+    var lc = function (s) { return s.toLowerCase(); };
+    if (!out || lc(d).indexOf(lc(out) + '/') !== 0) return { ok: false, error: '目录不在下载目录内，已拒绝删除' };
+    var images = countImages(d);
+    var okDel = false;
+    try { var n = ANC(); if (n && n.delete) okDel = (n.delete(d) !== false); } catch (e) { okDel = false; }
+    if (!okDel && isDir(d)) return { ok: false, error: '删除失败，请检查存储空间或权限' };
+    if (RECORDS[aid]) { delete RECORDS[aid]; saveRecords(); }
+    if (DETAIL_CACHE[aid]) { DETAIL_CACHE[aid].downloaded = false; DETAIL_CACHE[aid].dir = ''; }
+    return { ok: true, removed: d, images: images, items: recordsList() };
   };
   API.copy_text = function (text) { try { ANC().copyText(String(text == null ? '' : text)); } catch (e) { /* ignore */ } return { ok: true }; };
 

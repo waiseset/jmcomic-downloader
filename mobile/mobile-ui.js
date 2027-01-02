@@ -48,11 +48,9 @@
     var doh = document.getElementById('setDoh'); if (doh) hide(doh.closest('label'));
     var netSub = ms.querySelector('section[data-page="network"] .sub');
     setText(netSub, '线路测速优选（API 分流 / 图床分流），并记住最快的线路');
-    // 数据：手机没有文件管理器入口，「打开目录」改为隐藏，只保留清空封面缓存
-    hide(document.getElementById('setOpenOut'));
-    hide(document.getElementById('setOpenCovers'));
+    // 数据：保留「打开下载目录 / 打开封面缓存」，由系统「打开方式」选择器决定用哪个应用打开
     var dataHint = ms.querySelector('section[data-page="data"] .hint');
-    setText(dataHint, '下载记录保存在本机，可在「下载记录」里导出 / 导入。');
+    setText(dataHint, '下载记录保存在本机，可在「下载记录」里导出 / 导入。「打开下载目录」会弹出系统应用选择，选文件管理器即可查看。');
   }
   ready(function () {
     var tb = document.getElementById('titlebar');

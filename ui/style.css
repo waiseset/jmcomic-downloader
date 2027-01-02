@@ -689,3 +689,36 @@ body.logged-out #searchbox { display: none !important; }
 .net-route .nr-row .nr-val { width: 110px; text-align: right; flex: none; font-variant-numeric: tabular-nums; }
 .net-route .nr-row .nr-bad { color: var(--red); }
 #modalSettings section[data-page="network"] .f-check { display: flex; }
+
+/* ───────────── v1.7.2：收藏按钮 / 评论页 / 确认弹窗 ───────────── */
+.btn.fav-on { background: var(--accent); border-color: var(--accent); color: #1F1A12; }
+.btn.fav-on:hover { background: var(--accent-2); border-color: var(--accent-2); }
+.btn.fav-on .ico { fill: currentColor; }
+.btn.danger-solid { background: var(--red); border-color: var(--red); color: #fff; }
+.btn.danger-solid:hover { filter: brightness(.94); }
+.ask-msg { font-size: 13px; line-height: 1.7; color: var(--text); margin: 0 0 6px; white-space: pre-wrap; }
+
+.cpage { position: absolute; inset: 0; z-index: 76; background: var(--bg); color: var(--text);
+  display: flex; flex-direction: column; }
+.cpage-top { flex: none; height: 54px; display: flex; align-items: center; gap: 10px;
+  padding: 0 14px 0 12px; background: var(--card); border-bottom: 1px solid var(--border); }
+.cpage-head { flex: 1; min-width: 0; }
+.cpage-title { font-size: 15px; font-weight: 700; line-height: 1.2; }
+.cpage-sub { font-size: 11.5px; color: var(--muted); margin-top: 3px; overflow: hidden;
+  text-overflow: ellipsis; white-space: nowrap; }
+.cpage-scroll { flex: 1; min-height: 0; overflow: auto; padding: 6px 20px 28px; }
+.cpage-inner { max-width: 860px; margin: 0 auto; }
+.cpage .dc-item { padding: 12px 2px; font-size: 13px; line-height: 1.65; border-bottom: 1px solid var(--border); }
+.cpage .dc-top { display: flex; align-items: center; gap: 6px; margin-bottom: 4px; }
+.cpage .dc-user { font-weight: 600; font-size: 12.5px; }
+.cpage .dc-level { font-size: 10.5px; padding: 1px 6px; border-radius: 6px; background: var(--card-2); color: var(--muted); }
+.cpage .dc-time { margin-left: auto; font-size: 11px; color: var(--faint); }
+.cpage .dc-body { font-size: 13px; color: var(--text); white-space: pre-wrap; word-break: break-word; }
+.cpage .dc-likes { font-size: 11px; color: var(--muted); margin-top: 4px; }
+.cpage .dc-reply { margin: 6px 0 0 10px; padding: 6px 10px; border-left: 2px solid var(--border); background: var(--card-2); border-radius: 6px; }
+.cpage .dc-more { width: 100%; justify-content: center; margin-top: 14px; }
+.cpage .dc-empty { text-align: center; padding: 46px 0; }
+.cpage .dc-end { text-align: center; color: var(--faint); font-size: 11.5px; padding: 16px 0 4px; }
+
+/* v1.7.2: 确认弹窗需盖在详情抽屉/评论区之上 */
+#modalAsk { z-index: 92; }

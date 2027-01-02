@@ -75,7 +75,7 @@ public class MainActivity extends Activity {
 
         server = new LocalServer(getAssets(), bridge);
         server.start();
-        web.loadUrl("http://127.0.0.1:" + server.getPort() + "/index.html?v=2.1.0");
+        web.loadUrl("http://127.0.0.1:" + server.getPort() + "/index.html?v=2.3.0");
     }
 
     @Override
@@ -87,6 +87,14 @@ public class MainActivity extends Activity {
             return;
         }
         super.onActivityResult(requestCode, resultCode, data);
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
+        try {
+            if (bridge != null) bridge.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        } catch (Throwable ignored) { }
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
     }
 
     @Override

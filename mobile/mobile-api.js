@@ -3,7 +3,7 @@
   'use strict';
 
   var NET = global.JMNet;
-  var VERSION = '2.2.0';
+  var VERSION = '2.3.0';
   var INDEX_KEY = 'jmcomic-mobile-2.0';
   var EXT_IMAGE = /\.(png|jpe?g|webp|gif|bmp)$/i;
 

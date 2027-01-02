@@ -2,23 +2,31 @@ package com.jmcomic.mobile;
 
 import android.content.ClipData;
 import android.content.ClipboardManager;
+import android.content.ContentResolver;
 import android.content.ContentValues;
 import android.content.Context;
+import android.content.DialogInterface;
 import android.content.Intent;
+import android.content.pm.PackageManager;
+import android.database.Cursor;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.Canvas;
 import android.graphics.Paint;
 import android.graphics.Rect;
 import android.net.Uri;
+import android.Manifest;
 import android.os.Build;
 import android.os.Environment;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.StrictMode;
+import android.provider.DocumentsContract;
 import android.provider.MediaStore;
 import android.util.Base64;
 import android.webkit.JavascriptInterface;
+import android.app.Activity;
+import android.app.AlertDialog;
 import android.widget.Toast;
 
 import org.json.JSONArray;
@@ -38,10 +46,13 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.util.Arrays;
 import java.util.Comparator;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipOutputStream;
 
 import javax.crypto.Cipher;
 import javax.crypto.spec.SecretKeySpec;
@@ -318,16 +329,409 @@ public class NativeBridge {
         try { out.write(content.getBytes(StandardCharsets.UTF_8)); } finally { out.close(); }
     }
 
-    /** 打开目录：弹出系统「打开方式」选择器，由用户选择文件管理器等应用打开 */
+    /* ======================================================================
+     * 打开目录：应用内下载目录在 Android/data 下，第三方文件管理器不可见，
+     * 因此先复制到公共「下载」目录（Download/JMComic/<目录名>），
+     * 再让用户选择用哪种方式打开（文件管理器 / 相册 / 全部应用 / 分享 ZIP）。
+     * ====================================================================== */
+    private static final int REQ_WRITE = 8801;
+    private static final int ACT_DOCS = 1;
+    private static final int ACT_IMAGE = 2;
+    private static final int ACT_ALL = 3;
+    private static final int ACT_ZIP = 4;
+    private String pendingPermDir;
+
+    private static class ExportResult {
+        String folder;
+        File sourceDir;
+        File publicDir;
+        int files;
+        Uri firstImageUri;
+        String firstImageMime;
+        File firstImageFile;
+    }
+
     @JavascriptInterface
     public void openPath(String path) {
-        final String p;
+        final File f;
         try {
-            File f = resolve(path);
-            if (!f.isDirectory()) { toast("目录不存在（可能还未下载）"); return; }
-            p = f.getCanonicalPath();
+            File ff = resolve(path);
+            if (!ff.isDirectory()) { toast("目录不存在（可能还未下载）"); return; }
+            f = ff;
         } catch (Throwable t) { toast("目录不存在（可能还未下载）"); return; }
-        main.post(new Runnable() { @Override public void run() { openDirChooser(p); } });
+        if (Build.VERSION.SDK_INT < 29
+                && ctx.checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED) {
+            if (ctx instanceof Activity) {
+                pendingPermDir = f.getAbsolutePath();
+                toast("需要存储权限，用于把目录复制到「下载」");
+                try {
+                    ((Activity) ctx).requestPermissions(
+                            new String[]{Manifest.permission.WRITE_EXTERNAL_STORAGE}, REQ_WRITE);
+                    return;
+                } catch (Throwable ignored) { pendingPermDir = null; }
+            }
+            main.post(new Runnable() { @Override public void run() { openDirChooser(f.getAbsolutePath()); } });
+            return;
+        }
+        toast("正在准备目录…");
+        new Thread(new Runnable() { @Override public void run() {
+            try {
+                final ExportResult r = Build.VERSION.SDK_INT >= 29 ? exportDir29(f) : exportDirLegacy(f);
+                main.post(new Runnable() { @Override public void run() {
+                    toast("已复制到 手机存储/Download/JMComic/" + r.folder);
+                    showOpenWays(r);
+                } });
+            } catch (final Throwable t) {
+                main.post(new Runnable() { @Override public void run() {
+                    toast("复制到「下载」失败，改用原有方式打开");
+                    openDirChooser(f.getAbsolutePath());
+                } });
+            }
+        } }).start();
+    }
+
+    /** API < 29 的存储权限回调（由 MainActivity 转发） */
+    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
+        if (requestCode != REQ_WRITE) return;
+        final String dir = pendingPermDir;
+        pendingPermDir = null;
+        if (dir == null) return;
+        boolean ok = grantResults != null && grantResults.length > 0
+                && grantResults[0] == PackageManager.PERMISSION_GRANTED;
+        if (ok) { openPath(dir); return; }
+        toast("未授予存储权限，沿用应用内目录打开");
+        main.post(new Runnable() { @Override public void run() { openDirChooser(dir); } });
+    }
+
+    private static String normalizeRel(String p) {
+        if (p == null) return "";
+        p = p.replace('\\', '/');
+        while (p.startsWith("/")) p = p.substring(1);
+        while (p.endsWith("/")) p = p.substring(0, p.length() - 1);
+        return p;
+    }
+
+    private static String mimeOf(String name) {
+        String n = name == null ? "" : name.toLowerCase(Locale.ROOT);
+        if (n.endsWith(".jpg") || n.endsWith(".jpeg")) return "image/jpeg";
+        if (n.endsWith(".png")) return "image/png";
+        if (n.endsWith(".webp")) return "image/webp";
+        if (n.endsWith(".gif")) return "image/gif";
+        if (n.endsWith(".bmp")) return "image/bmp";
+        if (n.endsWith(".json")) return "application/json";
+        if (n.endsWith(".csv")) return "text/csv";
+        if (n.endsWith(".txt") || n.endsWith(".md")) return "text/plain";
+        return "application/octet-stream";
+    }
+
+    private static int cmpName(File a, File b) { return a.getName().compareToIgnoreCase(b.getName()); }
+
+    private ExportResult exportDir29(File src) throws Exception {
+        ExportResult r = new ExportResult();
+        r.sourceDir = src;
+        String nm = src.getName();
+        r.folder = (nm == null || nm.length() == 0) ? "JMComic" : nm;
+        r.publicDir = new File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "JMComic/" + r.folder);
+        exportTree29(src, Environment.DIRECTORY_DOWNLOADS + "/JMComic/" + r.folder, r);
+        if (r.files == 0) throw new Exception("目录里没有可导出的文件");
+        return r;
+    }
+
+    private void exportTree29(File dir, String relPath, ExportResult r) throws Exception {
+        File[] kids = dir.listFiles();
+        if (kids == null) return;
+        Arrays.sort(kids, new Comparator<File>() { @Override public int compare(File a, File b) { return cmpName(a, b); } });
+        for (File k : kids) {
+            if (k.getName().startsWith(".")) continue;
+            if (k.isDirectory()) {
+                exportTree29(k, relPath + "/" + k.getName(), r);
+            } else if (k.isFile()) {
+                String mime = mimeOf(k.getName());
+                Uri uri = saveMedia29File(k.getName(), mime, k, relPath);
+                r.files++;
+                if (r.firstImageUri == null && mime.startsWith("image/")) {
+                    r.firstImageUri = uri;
+                    r.firstImageMime = mime;
+                }
+            }
+        }
+    }
+
+    private ExportResult exportDirLegacy(File src) throws Exception {
+        ExportResult r = new ExportResult();
+        r.sourceDir = src;
+        String nm = src.getName();
+        r.folder = (nm == null || nm.length() == 0) ? "JMComic" : nm;
+        File base = new File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "JMComic/" + r.folder);
+        if (!base.isDirectory() && !base.mkdirs()) throw new Exception("无法创建导出目录");
+        r.publicDir = base;
+        copyTreeLegacy(src, base, r);
+        if (r.files == 0) throw new Exception("目录里没有可导出的文件");
+        return r;
+    }
+
+    private void copyTreeLegacy(File dir, File dstDir, ExportResult r) throws Exception {
+        File[] kids = dir.listFiles();
+        if (kids == null) return;
+        Arrays.sort(kids, new Comparator<File>() { @Override public int compare(File a, File b) { return cmpName(a, b); } });
+        for (File k : kids) {
+            if (k.getName().startsWith(".")) continue;
+            File dst = new File(dstDir, k.getName());
+            if (k.isDirectory()) {
+                if (!dst.isDirectory() && !dst.mkdirs()) throw new Exception("无法创建导出目录");
+                copyTreeLegacy(k, dst, r);
+            } else if (k.isFile()) {
+                if (!dst.isFile() || dst.length() != k.length()) {
+                    InputStream in = new FileInputStream(k);
+                    OutputStream out = new FileOutputStream(dst);
+                    try {
+                        byte[] buf = new byte[65536]; int n;
+                        while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+                    } finally {
+                        try { in.close(); } catch (Throwable ignored) { }
+                        try { out.close(); } catch (Throwable ignored) { }
+                    }
+                }
+                r.files++;
+                String mime = mimeOf(k.getName());
+                if (r.firstImageFile == null && mime.startsWith("image/")) r.firstImageFile = dst;
+            }
+        }
+    }
+
+    /** 在公共「下载」目录找同路径同名文件，找到返回其 content URI */
+    private Uri findDownload29(String name, String relPath) {
+        Cursor c = null;
+        try {
+            c = ctx.getContentResolver().query(MediaStore.Downloads.EXTERNAL_CONTENT_URI,
+                    new String[]{MediaStore.Downloads._ID, MediaStore.Downloads.RELATIVE_PATH},
+                    MediaStore.Downloads.DISPLAY_NAME + "=?", new String[]{name}, null);
+            String want = normalizeRel(relPath);
+            if (c != null) {
+                while (c.moveToNext()) {
+                    if (want.equals(normalizeRel(c.getString(1)))) {
+                        return android.content.ContentUris.withAppendedId(MediaStore.Downloads.EXTERNAL_CONTENT_URI, c.getLong(0));
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+        } finally {
+            if (c != null) { try { c.close(); } catch (Throwable ignored) { } }
+        }
+        return null;
+    }
+
+    /** 把应用内文件写入公共「下载」目录（MediaStore，无需权限；同名同大小则跳过） */
+    private Uri saveMedia29File(String name, String mime, File src, String relPath) throws Exception {
+        ContentResolver cr = ctx.getContentResolver();
+        Uri uri = findDownload29(name, relPath);
+        if (uri != null) {
+            try {
+                Cursor c = cr.query(uri, new String[]{MediaStore.Downloads.SIZE}, null, null, null);
+                if (c != null) {
+                    try {
+                        if (c.moveToFirst() && c.getLong(0) == src.length()) return uri;
+                    } finally { c.close(); }
+                }
+            } catch (Throwable ignored) { }
+        }
+        if (uri == null) {
+            ContentValues v = new ContentValues();
+            v.put(MediaStore.Downloads.DISPLAY_NAME, name);
+            v.put(MediaStore.Downloads.MIME_TYPE, mime);
+            v.put(MediaStore.Downloads.RELATIVE_PATH, relPath);
+            v.put(MediaStore.Downloads.IS_PENDING, 1);
+            uri = cr.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, v);
+            if (uri == null) throw new Exception("MediaStore 插入失败");
+        }
+        OutputStream os = cr.openOutputStream(uri, "wt");
+        if (os == null) throw new Exception("无法打开输出流");
+        InputStream in = new FileInputStream(src);
+        try {
+            byte[] buf = new byte[65536]; int n;
+            while ((n = in.read(buf)) > 0) os.write(buf, 0, n);
+        } finally {
+            try { in.close(); } catch (Throwable ignored) { }
+            try { os.close(); } catch (Throwable ignored) { }
+        }
+        ContentValues done = new ContentValues();
+        done.put(MediaStore.Downloads.IS_PENDING, 0);
+        try { cr.update(uri, done, null, null); } catch (Throwable ignored) { }
+        return uri;
+    }
+
+    private void showOpenWays(final ExportResult r) {
+        final ArrayList<String> labels = new ArrayList<String>();
+        final ArrayList<Integer> acts = new ArrayList<Integer>();
+        labels.add("系统文件管理器"); acts.add(ACT_DOCS);
+        if (r.firstImageUri != null || r.firstImageFile != null) { labels.add("相册 / 图片查看器（打开第 1 张）"); acts.add(ACT_IMAGE); }
+        labels.add("更多应用打开文件夹（全部应用）"); acts.add(ACT_ALL);
+        labels.add("分享 ZIP 压缩包给其他应用"); acts.add(ACT_ZIP);
+        new AlertDialog.Builder(ctx)
+                .setTitle("打开方式 · " + r.folder)
+                .setItems(labels.toArray(new String[0]), new DialogInterface.OnClickListener() {
+                    @Override public void onClick(DialogInterface d, int which) {
+                        int act = acts.get(which);
+                        if (act == ACT_DOCS) {
+                            if (!openDirWithDocuments(r)) openDirChooser(r.publicDir.getAbsolutePath());
+                        } else if (act == ACT_IMAGE) {
+                            openFirstImage(r);
+                        } else if (act == ACT_ALL) {
+                            openDirAllApps(r);
+                        } else if (act == ACT_ZIP) {
+                            shareZip(r);
+                        }
+                    }
+                })
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
+    private boolean openDirWithDocuments(ExportResult r) {
+        try {
+            String docId = "primary:" + Environment.DIRECTORY_DOWNLOADS + "/JMComic/" + r.folder;
+            Uri uri = DocumentsContract.buildDocumentUri("com.android.externalstorage.documents", docId);
+            Intent i = new Intent(Intent.ACTION_VIEW);
+            i.setDataAndType(uri, DocumentsContract.Document.MIME_TYPE_DIR);
+            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            if (i.resolveActivity(ctx.getPackageManager()) == null) return false;
+            Intent c = Intent.createChooser(i, "选择文件管理器");
+            c.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            ctx.startActivity(c);
+            return true;
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    private void openFirstImage(ExportResult r) {
+        StrictMode.VmPolicy old = StrictMode.getVmPolicy();
+        try {
+            StrictMode.setVmPolicy(new StrictMode.VmPolicy.Builder().build());
+            Intent i = new Intent(Intent.ACTION_VIEW);
+            if (r.firstImageUri != null) {
+                i.setDataAndType(r.firstImageUri, r.firstImageMime);
+                i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                try { i.setClipData(ClipData.newUri(ctx.getContentResolver(), r.folder + " · 第 1 张", r.firstImageUri)); } catch (Throwable ignored) { }
+            } else {
+                i.setDataAndType(Uri.fromFile(r.firstImageFile), mimeOf(r.firstImageFile.getName()));
+            }
+            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            Intent c = Intent.createChooser(i, "选择图片查看器");
+            c.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            ctx.startActivity(c);
+        } catch (Throwable t) {
+            toast("没有可用的图片查看器");
+        } finally {
+            try { StrictMode.setVmPolicy(old); } catch (Throwable ignored) { }
+        }
+    }
+
+    private void openDirAllApps(ExportResult r) {
+        StrictMode.VmPolicy old = StrictMode.getVmPolicy();
+        try {
+            StrictMode.setVmPolicy(new StrictMode.VmPolicy.Builder().build());
+            Intent i = new Intent(Intent.ACTION_VIEW);
+            i.setDataAndType(Uri.fromFile(r.publicDir), "*/*");
+            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            Intent c = Intent.createChooser(i, "选择应用打开文件夹");
+            c.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            ctx.startActivity(c);
+        } catch (Throwable t) {
+            toast("没有可用的应用，目录：" + r.publicDir.getAbsolutePath());
+        } finally {
+            try { StrictMode.setVmPolicy(old); } catch (Throwable ignored) { }
+        }
+    }
+
+    private void shareZip(final ExportResult r) {
+        toast("正在压缩 " + r.folder + "…");
+        new Thread(new Runnable() { @Override public void run() {
+            try {
+                File tmpDir = new File(ctx.getCacheDir(), "share");
+                if (!tmpDir.isDirectory()) tmpDir.mkdirs();
+                File zf = new File(tmpDir, r.folder + ".zip");
+                zipDir(r.sourceDir, zf);
+                final Uri zipUri;
+                if (Build.VERSION.SDK_INT >= 29) {
+                    zipUri = saveMedia29File(r.folder + ".zip", "application/zip", zf, Environment.DIRECTORY_DOWNLOADS + "/JMComic");
+                } else {
+                    File dst = new File(r.publicDir.getParentFile(), r.folder + ".zip");
+                    InputStream in = new FileInputStream(zf);
+                    OutputStream out = new FileOutputStream(dst);
+                    try {
+                        byte[] buf = new byte[65536]; int n;
+                        while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+                    } finally {
+                        try { in.close(); } catch (Throwable ignored) { }
+                        try { out.close(); } catch (Throwable ignored) { }
+                    }
+                    zipUri = Uri.fromFile(dst);
+                }
+                main.post(new Runnable() { @Override public void run() {
+                    StrictMode.VmPolicy old = StrictMode.getVmPolicy();
+                    try {
+                        StrictMode.setVmPolicy(new StrictMode.VmPolicy.Builder().build());
+                        Intent i = new Intent(Intent.ACTION_SEND);
+                        i.setType("application/zip");
+                        i.putExtra(Intent.EXTRA_STREAM, zipUri);
+                        i.putExtra(Intent.EXTRA_SUBJECT, r.folder);
+                        i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                        try {
+                            if (zipUri.getScheme() != null && zipUri.getScheme().startsWith("content")) {
+                                i.setClipData(ClipData.newUri(ctx.getContentResolver(), r.folder + ".zip", zipUri));
+                            }
+                        } catch (Throwable ignored) { }
+                        Intent c = Intent.createChooser(i, "分享压缩包到…");
+                        c.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                        ctx.startActivity(c);
+                    } catch (Throwable t) {
+                        toast("分享失败");
+                    } finally {
+                        try { StrictMode.setVmPolicy(old); } catch (Throwable ignored) { }
+                    }
+                } });
+            } catch (final Throwable t) {
+                main.post(new Runnable() { @Override public void run() { toast("压缩失败：" + t.getMessage()); } });
+            }
+        } }).start();
+    }
+
+    private static void zipDir(File dir, File out) throws Exception {
+        FileOutputStream fos = new FileOutputStream(out, false);
+        ZipOutputStream zos = new ZipOutputStream(fos);
+        try {
+            zipTree(dir, dir, zos);
+            zos.finish();
+        } finally {
+            try { zos.close(); } catch (Throwable ignored) { }
+        }
+    }
+
+    private static void zipTree(File base, File cur, ZipOutputStream zos) throws Exception {
+        File[] kids = cur.listFiles();
+        if (kids == null) return;
+        Arrays.sort(kids, new Comparator<File>() { @Override public int compare(File a, File b) { return cmpName(a, b); } });
+        for (File k : kids) {
+            if (k.getName().startsWith(".")) continue;
+            String rel = k.getAbsolutePath().substring(base.getAbsolutePath().length() + 1).replace('\\', '/');
+            String entry = base.getName() + "/" + rel;
+            if (k.isDirectory()) {
+                zipTree(base, k, zos);
+            } else if (k.isFile()) {
+                ZipEntry e = new ZipEntry(entry);
+                e.setTime(k.lastModified());
+                zos.putNextEntry(e);
+                InputStream in = new FileInputStream(k);
+                try {
+                    byte[] buf = new byte[65536]; int n;
+                    while ((n = in.read(buf)) > 0) zos.write(buf, 0, n);
+                } finally {
+                    try { in.close(); } catch (Throwable ignored) { }
+                }
+                zos.closeEntry();
+            }
+        }
     }
 
     private void openDirChooser(String dir) {

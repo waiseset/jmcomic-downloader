@@ -3,6 +3,7 @@
   'use strict';
   // app.js 在 mobile-ui.js 之后加载：这里同步打标，app.js 读取后切换为手机交互/文案
   window.__IS_MOBILE__ = true;
+  try { document.documentElement.classList.add('is-mobile'); } catch (e) { /* ignore */ }
   function ready(fn) {
     if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', fn);
     else fn();

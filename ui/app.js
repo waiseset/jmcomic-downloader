@@ -86,6 +86,7 @@ const S = {
   commentsAid: '',
   recCovers: {},
   recKeyword: '',
+  reader: { auto: false, speed: 6, filter: false, marginOn: false, margin: 30 },
 };
 
 /* ---------------------------------------------------------------- 基础工具 */
@@ -1094,9 +1095,16 @@ async function openWatch(aid, title) {
     pumping: false, seq: 0, progressTimer: 0, lastSaved: '', _savedOnce: false,
     liked: !!(S.detail && String(S.detail.id) === String(aid) && S.detail.liked),
     likes: (S.detail && String(S.detail.id) === String(aid)) ? S.detail.likes : '',
+    autoTimer: 0,
   };
   S.watch = W;
-  $('#watch').classList.remove('hidden');
+  const wEl = $('#watch');
+  wEl.classList.remove('hidden');
+  wEl.classList.remove('ui-hidden');
+  wEl.classList.remove('panel-open');
+  applyReaderPrefs();
+  renderReaderPanel();
+  updateWatchProgressUi();
   $('#watchTitle').textContent = title || aid;
   $('#watchCh').innerHTML = '<option>加载中…</option>';
   $('#watchPage').textContent = '';
@@ -1126,16 +1134,22 @@ async function openWatch(aid, title) {
     if (page > 0 || ch > 0) toast(`已回到上次进度：第 ${ch + 1} 话 · 第 ${page + 1} 页`, 2600);
   }
   $('#watchCh').value = String(ch);
+  fillWatchChapterSelect();
   await watchGoto(ch, page);
 }
 
 function updateWatchLike() {
   const W = S.watch;
+  if (!W) return;
   const btn = $('#watchLike');
-  if (!W || !btn) return;
-  btn.classList.toggle('on', !!W.liked);
-  $('#watchLikeText').textContent = W.liked ? '已点赞' : '点赞';
-  $('#watchLikes').textContent = (W.likes != null && W.likes !== '') ? '👍 ' + W.likes : '';
+  if (btn) {
+    btn.classList.toggle('on', !!W.liked);
+    const t = $('#watchLikeText');
+    if (t) t.textContent = W.liked ? '已点赞' : '点赞';
+    const lk = $('#watchLikes');
+    if (lk) lk.textContent = (W.likes != null && W.likes !== '') ? '👍 ' + W.likes : '';
+  }
+  renderReaderPanel();
 }
 
 async function watchLike() {
@@ -1229,20 +1243,25 @@ function watchUpdateCurrent() {
   const changed = cur !== W.cur;
   W.cur = cur;
   $('#watchPage').textContent = watchPageCountText();
+  updateWatchProgressUi();
   const endBox = $('#watchEnd');
-  if (!endBox) return;
-  const atEnd = W.total && W.cur >= W.total - 1 && (sc.scrollTop + sc.clientHeight >= sc.scrollHeight - 6);
-  if (atEnd && W.total) {
-    endBox.classList.remove('hidden');
-    if (W.ch + 1 < W.chapters.length) {
-      $('#watchEndText').textContent = `已读完第 ${W.ch + 1} 话`;
-      $('#watchNextCh').classList.remove('hidden');
+  if (MOBILE) {
+    // 手机端结束条不参与布局（显示/隐藏它会改变滚动高度，导致滑到最底部时画面抖动）
+    if (endBox) endBox.classList.add('hidden');
+  } else if (endBox) {
+    const atEnd = W.total && W.cur >= W.total - 1 && (sc.scrollTop + sc.clientHeight >= sc.scrollHeight - 6);
+    if (atEnd && W.total) {
+      endBox.classList.remove('hidden');
+      if (W.ch + 1 < W.chapters.length) {
+        $('#watchEndText').textContent = `已读完第 ${W.ch + 1} 话`;
+        $('#watchNextCh').classList.remove('hidden');
+      } else {
+        $('#watchEndText').textContent = '已经看完了，按 Esc 返回';
+        $('#watchNextCh').classList.add('hidden');
+      }
     } else {
-      $('#watchEndText').textContent = MOBILE ? '已经看完了，点右上角 × 返回' : '已经看完了，按 Esc 返回';
-      $('#watchNextCh').classList.add('hidden');
+      endBox.classList.add('hidden');
     }
-  } else {
-    endBox.classList.add('hidden');
   }
   if (changed || !W._savedOnce) {
     W._savedOnce = true;
@@ -1355,11 +1374,14 @@ async function watchGoto(ch, idx) {
   W.lastSaved = '';
   const seq = ++W.seq;
   $('#watchCh').value = String(ch);
+  const wmCh = $('#wmCh');
+  if (wmCh) wmCh.value = String(ch);
   const sc = $('#watchScroll');
   sc.innerHTML = '';
   sc.scrollTop = 0;
   $('#watchEnd').classList.add('hidden');
   $('#watchPage').textContent = (W.cur + 1) + ' / …';
+  updateWatchProgressUi();
   $('#watchSpin').classList.remove('hidden');
   const start = Math.max(0, W.cur - 1);
   const r = await watchFetch(ch, start, 10);
@@ -1369,12 +1391,14 @@ async function watchGoto(ch, idx) {
   watchBuildPages();
   watchApplyImages();
   $('#watchPage').textContent = watchPageCountText();
+  updateWatchProgressUi();
   requestAnimationFrame(() => {
     if (S.watch !== W || seq !== W.seq) return;
     watchScrollToIndex(W.cur, false);
     watchUpdateCurrent();
     watchPump();
   });
+  watchAutoSchedule();
 }
 
 function watchNext() {
@@ -1403,12 +1427,16 @@ function watchScrollByView(mult) {
 function closeWatch() {
   const W = S.watch;
   if (!W) return;
+  watchAutoClear();
   watchSaveProgress(true);
   clearTimeout(W.progressTimer);
   W.seq++;
   const aid = W.aid;
   S.watch = null;
-  $('#watch').classList.add('hidden');
+  const wEl = $('#watch');
+  wEl.classList.add('hidden');
+  wEl.classList.remove('panel-open');
+  wEl.classList.remove('ui-hidden');
   $('#watchScroll').innerHTML = '';
   $('#watchEnd').classList.add('hidden');
   if (S.detail && S.detailAid && String(S.detailAid) === String(aid)) {
@@ -1417,6 +1445,154 @@ function closeWatch() {
     S.detail.likes = W.likes;
     renderDetail();
   }
+}
+
+/* ---------------------------------------------------------------- 手机端阅读体验（自动翻页 / 阅读滤镜 / 两侧留白） */
+const READER_DEFAULTS = { auto: false, speed: 6, filter: false, marginOn: false, margin: 30 };
+
+function readReaderPrefs(cfg) {
+  const c = cfg || {};
+  const num = (v, lo, hi, d) => { const n = parseInt(v, 10); return isNaN(n) ? d : Math.max(lo, Math.min(hi, n)); };
+  return {
+    auto: !!c.reader_auto,
+    speed: num(c.reader_speed, 2, 20, 6),
+    filter: !!c.reader_filter,
+    marginOn: !!c.reader_margin_on,
+    margin: num(c.reader_margin, 0, 40, 30),
+  };
+}
+
+function applyReaderPrefs() {
+  const w = $('#watch');
+  if (!w) return;
+  const r = S.reader || READER_DEFAULTS;
+  w.classList.toggle('r-filter', !!r.filter);
+  const m = r.marginOn ? Math.max(0, Math.min(40, Number(r.margin) || 0)) : 0;
+  w.style.setProperty('--w-gap', m + '%');
+}
+
+function renderReaderPanel() {
+  if (!MOBILE) return;
+  const r = S.reader || READER_DEFAULTS;
+  const setv = (id, prop, val) => { const el = $('#' + id); if (el) el[prop] = val; };
+  setv('wmAuto', 'checked', !!r.auto);
+  setv('wmFilter', 'checked', !!r.filter);
+  setv('wmMarginOn', 'checked', !!r.marginOn);
+  const sp = $('#wmAutoSpeed');
+  if (sp) { sp.value = String(r.speed); sp.style.setProperty('--pct', Math.round((Number(r.speed) - 2) / 18 * 100) + '%'); }
+  const spv = $('#wmAutoVal');
+  if (spv) spv.textContent = `${Number(r.speed)} 秒/页`;
+  const mg = $('#wmMargin');
+  if (mg) { mg.value = String(r.margin); mg.disabled = !r.marginOn; mg.style.setProperty('--pct', Math.round(Number(r.margin) / 40 * 100) + '%'); }
+  const mgv = $('#wmMarginVal');
+  if (mgv) mgv.textContent = `${Number(r.margin)} %`;
+  const wl = $('#wmLikes');
+  const W = S.watch;
+  if (wl && W) wl.textContent = (W.likes != null && W.likes !== '') ? '👍 ' + W.likes : '为当前作品点个赞';
+  const lb = $('#wmLike');
+  if (lb && W) { lb.textContent = W.liked ? '已点赞' : '点赞'; lb.classList.toggle('on', !!W.liked); }
+  const mc = $('#wmCh');
+  if (mc && W && W.chapters && W.chapters.length) mc.value = String(W.ch || 0);
+}
+
+function fillWatchChapterSelect() {
+  const W = S.watch;
+  const sel = $('#wmCh');
+  if (!W || !sel) return;
+  sel.innerHTML = (W.chapters || []).map((c, i) =>
+    `<option value="${i}">${esc(c.name)}${c.pages ? '（' + c.pages + ' 页）' : ''}</option>`).join('');
+  sel.value = String(W.ch || 0);
+  const row = $('#wmChapterRow');
+  if (row) row.style.display = (W.chapters && W.chapters.length > 1) ? '' : 'none';
+}
+
+function updateWatchProgressUi() {
+  const W = S.watch;
+  const el = $('#wmProgressText');
+  if (!W || !el) return;
+  const chIdx = (W.ch || 0) + 1, chN = (W.chapters && W.chapters.length) || 1;
+  const pg = (W.cur || 0) + 1, total = W.total || 0;
+  let txt = `第 ${pg} / ${total ? total : '…'} 页`;
+  if (chN > 1) txt += ` · 第 ${chIdx}/${chN} 话`;
+  el.textContent = txt;
+}
+
+function saveReaderPrefs(patch) {
+  Object.assign(S.reader, patch || {});
+  const keys = {
+    reader_auto: !!S.reader.auto,
+    reader_speed: Number(S.reader.speed),
+    reader_filter: !!S.reader.filter,
+    reader_margin_on: !!S.reader.marginOn,
+    reader_margin: Number(S.reader.margin),
+  };
+  Object.assign(S.cfg || {}, keys);
+  const a = api();
+  if (a && a.save_settings) {
+    try {
+      const r = a.save_settings(keys);
+      if (r && typeof r.catch === 'function') r.catch(() => {});
+    } catch (e) { /* ignore */ }
+  }
+  applyReaderPrefs();
+  renderReaderPanel();
+  watchAutoSchedule();
+}
+
+function watchAutoClear() {
+  const W = S.watch;
+  if (W && W.autoTimer) { clearTimeout(W.autoTimer); W.autoTimer = 0; }
+}
+
+function watchAutoCanRun() {
+  const W = S.watch;
+  if (!MOBILE || !W || !S.reader || !S.reader.auto) return false;
+  const w = $('#watch');
+  if (!w || w.classList.contains('panel-open')) return false;
+  return true;
+}
+
+function watchAutoSchedule() {
+  const W = S.watch;
+  if (!W) return;
+  watchAutoClear();
+  if (!watchAutoCanRun()) return;
+  const wait = Math.max(2, Math.min(20, Number(S.reader.speed) || 6)) * 1000;
+  W.autoTimer = setTimeout(() => {
+    W.autoTimer = 0;
+    if (S.watch !== W || !watchAutoCanRun()) return;
+    const hasNextPage = W.total && W.cur + 1 < W.total;
+    const hasNextCh = W.ch + 1 < W.chapters.length;
+    if (!hasNextPage && !hasNextCh) {
+      saveReaderPrefs({ auto: false });
+      toast('已到最后一页，自动翻页已停止');
+      return;
+    }
+    if (!W.total) { watchAutoSchedule(); return; }
+    watchNext();
+    watchAutoSchedule();
+  }, wait);
+}
+
+function watchAutoKick() {
+  const W = S.watch;
+  if (W && S.reader && S.reader.auto) watchAutoSchedule();
+}
+
+function openWatchPanel() {
+  const w = $('#watch');
+  if (!w || !S.watch) return;
+  w.classList.remove('ui-hidden');
+  w.classList.add('panel-open');
+  renderReaderPanel();
+  watchAutoClear();
+}
+
+function closeWatchPanel() {
+  const w = $('#watch');
+  if (!w) return;
+  w.classList.remove('panel-open');
+  watchAutoSchedule();
 }
 
 /* ---------------------------------------------------------------- 记录 */
@@ -1490,7 +1666,11 @@ function closeModal(id) {
 /* 手机端：系统返回键（Java onBackPressed 调用 window.__mBack()）。
    按「最上层」顺序关闭当前覆盖层；返回 true 表示已消费，false 交给系统（退出到后台）。 */
 function mobileBack() {
-  if (S.watch) { closeWatch(); return true; }
+  if (S.watch) {
+    const w = $('#watch');
+    if (w && w.classList.contains('panel-open')) { closeWatchPanel(); return true; }
+    closeWatch(); return true;
+  }
   if (!$('#ctx').classList.contains('hidden')) { $('#ctx').classList.add('hidden'); return true; }
   if (!$('#searchPanel').classList.contains('hidden')) { $('#searchPanel').classList.add('hidden'); return true; }
   if (!$('#modalConfirm').classList.contains('hidden')) { closeModal('modalConfirm'); return true; }
@@ -2058,8 +2238,53 @@ function bindUI() {
     const W = S.watch;
     if (!W) return;
     if (W._raf) cancelAnimationFrame(W._raf);
-    W._raf = requestAnimationFrame(() => { if (S.watch === W) watchUpdateCurrent(); });
+    W._raf = requestAnimationFrame(() => {
+      if (S.watch !== W) return;
+      watchUpdateCurrent();
+      if (MOBILE && S.reader && S.reader.auto) watchAutoSchedule();
+    });
   }, { passive: true });
+  if (MOBILE) {
+    // 手机端阅读层：点屏幕中间显示/隐藏控件；底部「阅读设置」打开面板
+    $('#wmBack').addEventListener('click', closeWatch);
+    $('#wmPrev').addEventListener('click', () => { watchPrev(); watchAutoKick(); });
+    $('#wmNext').addEventListener('click', () => { watchNext(); watchAutoKick(); });
+    $('#wmSettings').addEventListener('click', openWatchPanel);
+    $('#wmPanelClose').addEventListener('click', closeWatchPanel);
+    $('#watchPanelMask').addEventListener('click', closeWatchPanel);
+    $('#wmLike').addEventListener('click', watchLike);
+    $('#wmCh').addEventListener('change', (e) => { watchGoto(parseInt(e.target.value, 10) || 0, 0); });
+    $('#wmAuto').addEventListener('change', (e) => {
+      saveReaderPrefs({ auto: !!e.target.checked });
+      toast(e.target.checked ? '已开启自动翻页' : '已关闭自动翻页');
+    });
+    $('#wmAutoSpeed').addEventListener('input', (e) => {
+      const v = Math.max(2, Math.min(20, parseInt(e.target.value, 10) || 6));
+      S.reader.speed = v;
+      renderReaderPanel();
+      watchAutoKick();
+    });
+    $('#wmAutoSpeed').addEventListener('change', () => saveReaderPrefs({ speed: S.reader.speed }));
+    $('#wmFilter').addEventListener('change', (e) => saveReaderPrefs({ filter: !!e.target.checked }));
+    $('#wmMarginOn').addEventListener('change', (e) => saveReaderPrefs({ marginOn: !!e.target.checked }));
+    $('#wmMargin').addEventListener('input', (e) => {
+      const v = Math.max(0, Math.min(40, parseInt(e.target.value, 10) || 0));
+      S.reader.margin = v;
+      renderReaderPanel();
+      applyReaderPrefs();
+    });
+    $('#wmMargin').addEventListener('change', () => saveReaderPrefs({ margin: S.reader.margin }));
+    $('#watchBody').addEventListener('click', (e) => {
+      if (!S.watch) return;
+      if (e.target && e.target.closest && e.target.closest('button, select, input, label, a, .watch-end')) return;
+      const rect = e.currentTarget.getBoundingClientRect();
+      if (!rect.width) return;
+      const x = e.clientX - rect.left;
+      // 仅中间区域切换；左右边缘留给翻页按钮所在区域
+      if (x < rect.width * 0.25 || x > rect.width * 0.75) return;
+      $('#watch').classList.toggle('ui-hidden');
+    });
+  }
   document.addEventListener('keydown', (e) => {
     if (S.watch) {
       if (e.key === 'Escape') { e.preventDefault(); closeWatch(); return; }
@@ -2377,6 +2602,7 @@ async function boot() {
   const b = await api().boot();
   S.net = b.net || null;
   S.cfg = b.config || {};
+  S.reader = readReaderPrefs(S.cfg);
   S.accounts = b.accounts || [];
   S.userInfo = b.user_info || {};
   S.checkinDone = !!b.checkin_done;
@@ -2409,7 +2635,7 @@ async function boot() {
 }
 
 window.__state = S;
-window.__ui = { openDetail, closeDetail, openWatch, closeWatch, openRecordsModal, closeModal, openComments, closeComments, loadComments, deleteLocalAlbum, askConfirm, watchGoto, runNetTest, renderNetState, renderDetail, updateDetailFav };
+window.__ui = { openDetail, closeDetail, openWatch, closeWatch, openRecordsModal, closeModal, openComments, closeComments, loadComments, deleteLocalAlbum, askConfirm, watchGoto, watchPrev, watchNext, runNetTest, renderNetState, renderDetail, updateDetailFav, openWatchPanel, closeWatchPanel, applyReaderPrefs, renderReaderPanel, saveReaderPrefs, watchAutoSchedule, readReaderPrefs };
 
 window.addEventListener('pywebviewready', () => {
   boot().catch((e) => {

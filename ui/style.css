@@ -722,3 +722,6 @@ body.logged-out #searchbox { display: none !important; }
 
 /* v1.7.2: 确认弹窗需盖在详情抽屉/评论区之上 */
 #modalAsk { z-index: 92; }
+
+/* 手机端阅读控制层（桌面不显示，手机样式见 mobile.css） */
+#watchUi, #watchFilter, #watchPanelMask, #watchPanel { display: none; }

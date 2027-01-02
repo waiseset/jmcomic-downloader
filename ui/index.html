@@ -251,6 +251,54 @@
       <span id="watchEndText">已经到底了</span>
       <button class="btn primary" id="watchNextCh">下一话 ›</button>
     </div>
+    <!-- 手机端阅读层：点击屏幕中间统一显示/隐藏（返回 / 翻页 / 进度 / 阅读设置） -->
+    <div id="watchFilter" aria-hidden="true"></div>
+    <div id="watchUi">
+      <button class="wm-round wm-back" id="wmBack" type="button" title="返回" aria-label="返回"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 5l-7 7 7 7"/></svg></button>
+      <button class="wm-round wm-prev" id="wmPrev" type="button" title="上一页" aria-label="上一页"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M14.5 6l-6 6 6 6"/></svg></button>
+      <button class="wm-round wm-next" id="wmNext" type="button" title="下一页" aria-label="下一页"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M9.5 6l6 6-6 6"/></svg></button>
+      <div class="wm-progress" id="wmProgress" aria-live="off"><span id="wmProgressText"></span></div>
+      <button class="wm-settings" id="wmSettings" type="button" aria-label="阅读设置"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 7h10M18 7h2M4 17h2M10 17h10M4 12h5M13 12h7"/><circle cx="16" cy="7" r="2"/><circle cx="8" cy="17" r="2"/><circle cx="11" cy="12" r="2"/></svg><span>阅读设置</span></button>
+    </div>
+    <div id="watchPanelMask"></div>
+    <section id="watchPanel" aria-label="阅读设置">
+      <header class="wm-head">
+        <h2>阅读设置</h2>
+        <button class="icon-btn wm-close" id="wmPanelClose" type="button" aria-label="关闭"><svg class="ico"><use href="#i-close"/></svg></button>
+      </header>
+      <div class="wm-body">
+        <div class="wm-row wm-section" id="wmChapterRow">
+          <div class="wm-info"><div class="wm-title">章节</div><div class="wm-sub">切换观看章节</div></div>
+          <select id="wmCh" class="wm-select"></select>
+        </div>
+        <div class="wm-block">
+          <div class="wm-row">
+            <div class="wm-info"><div class="wm-title">自动翻页</div><div class="wm-sub">按设定速度自动翻到下一页</div></div>
+            <label class="wm-switch"><input type="checkbox" id="wmAuto" aria-label="自动翻页"><i></i></label>
+          </div>
+          <div class="wm-slider-row"><span>翻页速度</span><span class="wm-val" id="wmAutoVal">6 秒/页</span></div>
+          <input type="range" class="wm-range" id="wmAutoSpeed" min="2" max="20" step="1" value="6" aria-label="翻页速度">
+        </div>
+        <div class="wm-block">
+          <div class="wm-row">
+            <div class="wm-info"><div class="wm-title">阅读滤镜</div><div class="wm-sub">仅在阅读界面生效，可降低夜间阅读亮度</div></div>
+            <label class="wm-switch"><input type="checkbox" id="wmFilter" aria-label="阅读滤镜"><i></i></label>
+          </div>
+        </div>
+        <div class="wm-block">
+          <div class="wm-row">
+            <div class="wm-info"><div class="wm-title">两侧留白</div><div class="wm-sub">自定义左右留白比例，窄列更像竖屏阅读</div></div>
+            <label class="wm-switch"><input type="checkbox" id="wmMarginOn" aria-label="两侧留白"><i></i></label>
+          </div>
+          <div class="wm-slider-row"><span>每侧留白比例</span><span class="wm-val" id="wmMarginVal">30 %</span></div>
+          <input type="range" class="wm-range" id="wmMargin" min="0" max="40" step="1" value="30" aria-label="每侧留白比例">
+        </div>
+        <div class="wm-row wm-like-row">
+          <div class="wm-info"><div class="wm-title">喜欢这部漫画</div><div class="wm-sub" id="wmLikes">为当前作品点个赞</div></div>
+          <button class="wm-like" id="wmLike" type="button">点赞</button>
+        </div>
+      </div>
+    </section>
   </div>
 
   <!-- 评论（独立页面，只显示评论） -->

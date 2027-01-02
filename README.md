@@ -4,7 +4,9 @@
 
 无命令行、无浏览器插件，双击 exe 就能用；账号密码只保存在本机 `config.json`（密码做混淆后落盘），不上传任何服务器。
 
-> **v2.3.0 手机版（Android）**：**「打开目录」支持更多打开方式**——点击后先把漫画目录复制到公共 `手机存储/Download/JMComic/<目录名>`（安卓 10+ 走 MediaStore 无需权限，已存在且大小相同的文件会跳过），再弹出选择框：**系统文件管理器 / 相册·图片查看器（打开第 1 张图）/ 更多应用打开文件夹（全部应用）/ 分享 ZIP 压缩包**；复制失败自动回退旧的打开方式。桌面版版本仍为 **v1.7.2**。
+> **v2.4.0 手机版（Android）**：**沉浸式观看页**——去掉顶栏，左上角只留一个圆形返回按钮；点屏幕中间统一显示 / 隐藏返回、左右圆形翻页按钮、左下角观看进度和底部「阅读设置」按钮（隐藏时只有纯漫画内容，屏幕左右两侧仍翻页）；**阅读设置**抽屉支持 **自动翻页 + 翻页速度（2–20 秒/页）**、**阅读滤镜**（仅阅读界面生效，降低夜间阅读亮度）、**两侧留白 + 每侧比例（0–40%，默认 30%）**（填充色跟随浅色 / 深色主题），并可给当前漫画点赞；**观看进度移到左下角**（`第 X / Y 页`，多话显示第几话）；**修复滑到最底部时画面抖动**（手机端不再显示会改变布局高度的结束条）。设置保存在 `config.json`（`reader_*`），旧配置自动补默认值。桌面版保持 **v1.7.2**。
+>
+> **v2.3.0 手机版（Android）**：**「打开目录」支持更多打开方式**——点击后先把漫画目录复制到公共 `手机存储/Download/JMComic/<目录名>`（安卓 10+ 走 MediaStore 无需权限，已存在且大小相同的文件会跳过），再弹出选择框：**系统文件管理器 / 相册·图片查看器（打开第 1 张图）/ 更多应用打开文件夹（全部应用）/ 分享 ZIP 压缩包**；复制失败自动回退旧的打开方式。
 >
 > **v2.2.0 手机版（Android）**：详情页「已收藏」按钮改为黄色高亮（未收藏时是普通色「收藏」）；**评论改为独立页面**（点「查看评论」进入，只显示评论，左上角返回或系统返回键关闭）；新增**删除本地漫画**（二次确认后只删本地图片与下载记录，保留收藏与观看进度）；手机端去掉「存储位置」，改为**打开目录**。
 >
@@ -37,22 +39,26 @@
 - 最新版：[Releases](https://github.com/waiseset/jmcomic-downloader/releases/latest) 里的 `JMComicDownloader_v1.7.2.zip`（exe + 使用说明 + 截图）
 - 只要程序本体：同页面的 `JMComicDownloader.exe`，单文件免安装
 - Windows 10/11，无需 Python 环境
-- **手机版（Android 8.0+）**：从 [v2.3.0 发布页](https://github.com/waiseset/jmcomic-downloader/releases/tag/v2.3.0) 下载 `JMComic_Android_v2.3.0.zip`（APK + 使用说明 + 截图）或单独下载 `JMComic_v2.3.0.apk`，传到手机安装（需允许「安装未知来源应用」）
+- **手机版（Android 8.0+）**：从 [v2.4.0 发布页](https://github.com/waiseset/jmcomic-downloader/releases/tag/v2.4.0) 下载 `JMComic_Android_v2.4.0.zip`（APK + 使用说明 + 截图）或单独下载 `JMComic_v2.4.0.apk`，传到手机安装（需允许「安装未知来源应用」）
 
-## 手机版（Android v2.3.0）
+## 手机版（Android v2.4.0）
 
 - 整个应用 = 一个原生 WebView 壳（Java，`mobile/android/`）+ 在页面内运行的 JS 客户端（`mobile/mobile-net.js`、`mobile-api.js`、`mobile-ui.js`、`mobile.css`），界面复用桌面版的 `ui/index.html`、`ui/app.js`、`ui/style.css`。
 - 账号数据、下载文件、观看进度、下载记录都只存在手机的应用私有目录里；不使用任何第三方服务器。
 - 下载 / 观看图片：**Android 原生图片管线**（`NativeBridge.imageOp`）——Java 端用 `HttpURLConnection` 并发从多个图床域名取图（换线重试），`BitmapFactory` 解码后按与 jmcomic `JmImageTool` 相同的算法去掉分片乱序（按章节 ID + **不含扩展名**的文件名算 MD5 与分片数）；观看页把透明 PNG 压到白底、按合适宽度缩放后以 JPEG q86 写入 `previews/` 缓存并用 `<img>` 本地 URL 显示；下载以 JPEG q93 写入应用私有目录 `下载目录/漫画名/…`（单话平铺，多话按 `第1话/第2话` 分目录）。
 - 网络：接口走共享 `HttpURLConnection`（keep-alive、gzip、4 域名轮询故障切换、失败自动换域名、401 自动重新登录重试），图片与接口分域名并发；观看时同章图片在 Java 线程池里多路并发取回。
-- 观看：详情页点「观看」进入竖向连续滚动（按视口估算懒加载、预取窗口 4 页、每批最多 16 张）；进度按账号自动保存（`reader_progress.json`），详情页顶部「继续观看」可一键续读；**手机上没有 Esc 键**：用左上角「‹ 返回」或系统返回键逐层关闭（观看 → 详情 → 记录 / 设置 → 搜索），界面不再显示桌面键位 / 鼠标操作提示。
+- 观看（v2.4.0 沉浸式）：详情页点「观看」进入竖向连续滚动（按视口估算懒加载、预取窗口 4 页、每批最多 16 张）；进度按账号自动保存（`reader_progress.json`），详情页顶部「继续观看」可一键续读。**观看页没有顶栏**：左上角只有一个圆形返回按钮，点屏幕中间统一显示 / 隐藏返回、左右圆形翻页按钮、左下角进度胶囊（`第 X / Y 页`，多话显示 `第 X 话`）和底部「阅读设置」按钮；隐藏时只有漫画内容（左右两侧 1/4 区域仍为上一页 / 下一页，不会误触切换）。**阅读设置**（底部抽屉，跟随主题）：自动翻页（开 / 关 + 翻页速度 2–20 秒/页，默认 6）、阅读滤镜（仅阅读界面生效，约 38% 黑色遮罩压暗漫画、不压暗按钮）、两侧留白（开 / 关 + 每侧比例 0–40%，默认 30%，留白填充色随主题：浅色浅灰 / 深色近黑），面板里可给当前漫画点赞；设置写入 `config.json` 的 `reader_auto`、`reader_speed`、`reader_filter`、`reader_margin_on`、`reader_margin`。**手机上没有 Esc 键**：用左上角返回按钮或系统返回键逐层关闭（阅读设置面板 → 观看 → 详情 → 记录 / 设置 → 搜索），界面不再显示桌面键位 / 鼠标操作提示。修复滑到最底部画面抖动（手机端结束条不参与布局）。
 - 详情页 / 本地管理（v2.2.0）：已收藏为黄色「已收藏」按钮；评论只出现在独立评论页（点「查看评论」进入，`‹` / 系统返回键关闭）；已下载的漫画可「删除本地」（二次确认，只删本地图片与下载记录）。
 - 「打开目录」（v2.3.0）：应用私有目录第三方文件管理器往往看不到，所以点击后先把该漫画目录（含 `第1话` 等子目录）复制到公共 `手机存储/Download/JMComic/<目录名>`（API 29+ 用 MediaStore，无需权限；API 26–28 首次申请存储权限；同名同大小文件跳过），然后弹出「打开方式」：**系统文件管理器**（文档界面定位目录）/ **相册·图片查看器**（打开第 1 张图）/ **更多应用打开文件夹（全部应用）** / **分享 ZIP 压缩包**（生成 `<目录名>.zip` 到 `Download/JMComic/` 并调起系统分享）；复制失败或拒绝权限时回退旧的打开方式。
-- 已知限制：暂未在真机上实测（仅在桌面 Chromium 390×844 视口 + Node 壳服务中跑通全流程；v2.3.0 的打开目录原生代码仅完成编译打包与静态检查）。
+- 已知限制：暂未在真机上实测（仅在桌面 Chromium 390×844 视口 + Node 壳服务中跑通全流程；v2.3.0 的打开目录原生代码、v2.4.0 观看页新界面与设置分别完成混合预览 21 项检查、桌面回归 13 项、Node 持久化 7 项及 APK 编译打包验证）。
 
-| 手机版登录 | 手机版封面宫格 | 手机版详情 | 手机版上下滑动观看 | 手机版下载记录 |
+| 手机版登录 | 手机版封面宫格 | 手机版详情 | 手机版下载记录 | 手机版观看（控件显示） |
 | --- | --- | --- | --- | --- |
-| ![m-login](docs/screenshots/mobile_login.png) | ![m-main](docs/screenshots/mobile_main.png) | ![m-detail](docs/screenshots/mobile_detail.png) | ![m-watch](docs/screenshots/mobile_watch.png) | ![m-records](docs/screenshots/mobile_records.png) |
+| ![m-login](docs/screenshots/mobile_login.png) | ![m-main](docs/screenshots/mobile_main.png) | ![m-detail](docs/screenshots/mobile_detail.png) | ![m-records](docs/screenshots/mobile_records.png) | ![m-reader](docs/screenshots/mobile_reader.png) |
+
+| 手机版观看（纯漫画） | 手机版阅读设置 | 手机版阅读滤镜 + 两侧留白 |
+| --- | --- | --- |
+| ![m-reader-hidden](docs/screenshots/mobile_reader_hidden.png) | ![m-reader-settings](docs/screenshots/mobile_reader_settings.png) | ![m-reader-margin](docs/screenshots/mobile_reader_margin.png) |
 
 ## 功能
 
@@ -162,7 +168,7 @@ pip install jmcomic pyinstaller pillow
 python jm_web.py            # 源码直接跑（v1.4 新界面，WebView2）
 python build_web.py         # 打包单文件 exe → dist/JMComicDownloader.exe
 python jm_gui.py            # 旧版 Tk 界面（保留）
-python tools/build_mobile.py  # 安卓 APK → dist_mobile/JMComic_v2.3.0.apk（需 JDK 21 + build-tools 34 + android.jar，路径见脚本顶部）
+python tools/build_mobile.py  # 安卓 APK → dist_mobile/JMComic_v2.4.0.apk（需 JDK 21 + build-tools 34 + android.jar，路径见脚本顶部）
 ```
 
 自检参数（开发用）：

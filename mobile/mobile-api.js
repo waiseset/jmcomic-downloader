@@ -3,7 +3,7 @@
   'use strict';
 
   var NET = global.JMNet;
-  var VERSION = '2.3.0';
+  var VERSION = '2.4.0';
   var INDEX_KEY = 'jmcomic-mobile-2.0';
   var EXT_IMAGE = /\.(png|jpe?g|webp|gif|bmp)$/i;
 
@@ -114,7 +114,8 @@
       album_workers: 2, image_threads: 12, photo_threads: 4, skip_exist: true, fav_workers: 6, cover_workers: 4,
       view_mode: 'grid', sort_mode: 'time_desc', theme: 'light', auto_checkin: true, tray: false, only_new: false,
       last_user: '', net_proxy_mode: 'auto', net_proxy_url: '', net_doh: false, net_doh_url: 'https://doh.pub/dns-query',
-      net_timeout: 15, net_auto_route: true, ui_ver: '1.4'
+      net_timeout: 15, net_auto_route: true, ui_ver: '1.4',
+      reader_auto: false, reader_speed: 6, reader_filter: false, reader_margin_on: false, reader_margin: 30
     };
   }
   function loadCfg() {
@@ -756,7 +757,7 @@
   API.save_settings = function (data) {
     if (!data || typeof data !== 'object') return { ok: false };
     loadCfg();
-    var allowed = ['out_dir', 'suffix', 'image_threads', 'photo_threads', 'album_workers', 'skip_exist', 'only_new', 'sort_mode', 'view_mode', 'theme', 'fav_workers', 'auto_checkin', 'tray', 'net_proxy_mode', 'net_proxy_url', 'net_doh', 'net_doh_url', 'net_timeout', 'net_auto_route'];
+    var allowed = ['out_dir', 'suffix', 'image_threads', 'photo_threads', 'album_workers', 'skip_exist', 'only_new', 'sort_mode', 'view_mode', 'theme', 'fav_workers', 'auto_checkin', 'tray', 'net_proxy_mode', 'net_proxy_url', 'net_doh', 'net_doh_url', 'net_timeout', 'net_auto_route', 'reader_auto', 'reader_speed', 'reader_filter', 'reader_margin_on', 'reader_margin'];
     allowed.forEach(function (k) { if (k in data) CFG[k] = data[k]; });
     if (['light', 'dark'].indexOf(CFG.theme) < 0) CFG.theme = 'light';
     if (!CFG.out_dir) CFG.out_dir = defaultConfig().out_dir;

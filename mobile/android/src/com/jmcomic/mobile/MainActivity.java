@@ -75,7 +75,7 @@ public class MainActivity extends Activity {
 
         server = new LocalServer(getAssets(), bridge);
         server.start();
-        web.loadUrl("http://127.0.0.1:" + server.getPort() + "/index.html?v=2.3.0");
+        web.loadUrl("http://127.0.0.1:" + server.getPort() + "/index.html?v=2.4.0");
     }
 
     @Override

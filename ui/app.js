@@ -2265,8 +2265,8 @@ async function boot() {
   S.records = b.records || [];
   S.recordIds = new Set(S.records.map((x) => String(x.id)));
   setTheme(S.theme, false);
-  $('#verText').textContent = 'v' + (b.version || '1.7.0');
-  $('#loginVer').textContent = 'v' + (b.version || '1.7.0');
+  $('#verText').textContent = 'v' + (b.version || '1.7.1');
+  $('#loginVer').textContent = 'v' + (b.version || '1.7.1');
   syncAccounts();
   bindUI();
   if (b.last_user) {

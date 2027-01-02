@@ -4,6 +4,8 @@
 
 无命令行、无浏览器插件，双击 exe 就能用；账号密码只保存在本机 `config.json`（密码做混淆后落盘），不上传任何服务器。
 
+> **v1.7.1**：应用图标更新——白底圆角方块上的 **JM 字母放大到图标高度约 42%**（原图标里的 JM 只占右下角一小块，任务栏 / 桌面小尺寸下看不清）；标题栏与登录页的品牌标记同步改版。
+>
 > **v1.7.0**：网络加速（参考 JMComic-qt 的分流 / 代理思路）。所有请求改用**持久 curl 会话复用**（接口 / 图床 / 观看共用连接池），支持**自动识别系统代理**与自定义 HTTP/SOCKS 代理；登录后**后台测速 API 与图床域名**并按快慢分流（结果缓存 `net_route.json`，30 分钟内有效），设置里新增「网络」页（代理模式、超时、可选 DoH 解析、立即测速）；观看页图片并发 6→12、预取窗口加大到 6 页并复用同一 async 会话，下载引擎同样走共享 async 会话与优选域名。
 >
 > **v1.6.0**：观看与下载体验升级（参考 Breeze / JMComic-qt）。观看页改为**上下滑动连续阅读**（滚轮 / 触摸板 / 方向键 / PageUp·PageDown·空格），读完一话提示并可进下一话；**观看进度自动保存**（按账号 `reader_progress.json`），详情页顶部显示「继续观看 · 第 X 话 · 第 Y 页」并自动回到上次位置；观看页可**点赞**，详情页可**查看评论**（含子回复、分页加载）；**下载记录窗口**重做：每行封面缩略图 + 搜索（标题/相册ID/目录）+ 双击记录或点标题在窗口上方打开漫画详情；`Esc` 逐层返回（观看 → 详情 → 记录/设置）。
@@ -22,7 +24,7 @@
 
 ## 下载
 
-- 最新版：[Releases](https://github.com/waiseset/jmcomic-downloader/releases/latest) 里的 `JMComicDownloader_v1.7.0.zip`（exe + 使用说明 + 截图）
+- 最新版：[Releases](https://github.com/waiseset/jmcomic-downloader/releases/latest) 里的 `JMComicDownloader_v1.7.1.zip`（exe + 使用说明 + 截图）
 - 只要程序本体：同页面的 `JMComicDownloader.exe`，单文件免安装
 - Windows 10/11，无需 Python 环境
 

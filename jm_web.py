@@ -19,7 +19,7 @@ import traceback
 import jm_gui as core
 import jm_net as net
 
-APP_VERSION = "1.7.0"
+APP_VERSION = "1.7.1"
 TITLE = "JMComic 收藏下载器"
 
 VERSION = APP_VERSION
@@ -81,7 +81,7 @@ def _thumb_data_url(path, aid):
 
 
 def _draw_app_icon(size=64):
-    """原 JM 图标样式，白底黑图案（托盘兜底用）。"""
+    """原 JM 图标样式，白底黑图案（托盘兜底用）：两条短横条 + 放大的 JM 字母。"""
     try:
         from PIL import Image, ImageDraw, ImageFont
         S = max(16, int(size))
@@ -96,18 +96,22 @@ def _draw_app_icon(size=64):
         def bar(x0, y0, x1, y1, rad):
             d.rounded_rectangle([int(W * x0), int(W * y0), int(W * x1), int(W * y1)],
                                 radius=int(W * rad), fill=ink)
-        bar(0.21, 0.19, 0.79, 0.33, 0.05)
-        bar(0.21, 0.40, 0.79, 0.54, 0.05)
-        bar(0.21, 0.61, 0.58, 0.70, 0.04)
+        bar(0.20, 0.14, 0.80, 0.255, 0.04)
+        bar(0.20, 0.295, 0.80, 0.41, 0.04)
         try:
-            f = ImageFont.truetype(r"C:\Windows\Fonts\arialbd.ttf", int(W * 0.19))
+            f = ImageFont.truetype(r"C:\Windows\Fonts\arialbd.ttf", int(W * 0.58))
         except Exception:
             f = ImageFont.load_default()
-        d.text((int(W * 0.55), int(W * 0.605)), "JM", font=f, fill=ink)
-        im = im.resize((S, S), Image.LANCZOS)
-        return im
+        text = "JM"
+        bbox = d.textbbox((0, 0), text, font=f)
+        tw, th = bbox[2] - bbox[0], bbox[3] - bbox[1]
+        x = (W - tw) // 2 - bbox[0]
+        y = int(W * 0.925) - th - bbox[1]
+        d.text((x, y), text, font=f, fill=ink)
+        return im.resize((S, S), Image.LANCZOS)
     except Exception:
         return None
+
 
 def _hwnd_by_title(title):
     import ctypes

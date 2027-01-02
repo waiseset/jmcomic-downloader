@@ -44,6 +44,19 @@ def api(method, path, data=None, headers=None, raw=False):
 
 
 NOTES = {
+    "2.0.0": (
+        "## JMComic 手机版（Android）v2.0.0\n\n"
+        "首个原生安卓版本：一个本地 WebView 壳 + 纯 JavaScript 实现的 JM 客户端，全部逻辑在手机上完成，不依赖电脑或服务器。\n\n"
+        "**安装**：下载 `JMComic_v2.0.0.apk` 传到手机安装（Android 8.0+，需允许安装未知来源应用）。\n\n"
+        "- **界面**：与桌面版一致（发现 / 搜索+筛选 / 收藏 / 详情 / 观看 / 下载记录 / 设置），三套主题，3 列封面宫格\n"
+        "- **详情与互动**：封面、作者、页数话数、热度、标签、简介；**点赞**、**查看评论**（含子回复、分页加载更多）\n"
+        "- **观看**：上下滑动连续阅读（参考 Breeze / JMComic-qt），图片并发预取；**观看进度自动保存**，详情页顶部「继续观看」条一键续读；`Esc` / 系统返回键逐层返回\n"
+        "- **下载**：图片在手机内用 Canvas 解密分片并转码写入应用私有目录（单话平铺 / 多话按话分目录），共享连接池并发下载\n"
+        "- **下载记录**：每行封面缩略图 + 标题 / 相册ID / 目录搜索 + 双击记录打开该漫画详情页\n"
+        "- **账号**：显示 LV / 经验条 / J Coins / 可收藏数；每日打卡（可设置自动打卡）；切换账号二次确认\n\n"
+        "**验证**：在桌面 Chromium（与手机 WebView 同内核）390×844 视口 + Node 壳服务中完成全流程联调：真实登录 → 635 部收藏 → 详情 / 评论 → 观看 43 页滚动与进度写入 → 真实下载 14 张（4.5 秒）→ 下载记录封面 / 搜索 / 双击进详情 → 逐层返回。**尚未在实体手机上实测**。\n\n"
+        "桌面版保持不变（最新桌面版仍为 v1.7.1）。\n"
+    ),
     "1.7.1": (
         "## JMComic \u6536\u85cf\u4e0b\u8f7d\u5668 v1.7.1\n\n"
         "- \u5e94\u7528\u56fe\u6807\u66f4\u65b0\uff1aJM \u5b57\u6bcd\u653e\u5927\u5230\u56fe\u6807\u9ad8\u5ea6\u7ea6 42%\uff0c\u6c34\u5e73\u5c45\u4e2d\uff0c\u4efb\u52a1\u680f / \u684c\u9762\u5c0f\u5c3a\u5bf8\u4e0b\u4e5f\u80fd\u770b\u6e05\n"
@@ -124,12 +137,20 @@ except Exception:
     rel = api("GET", f"/repos/{REPO}/releases/tags/v{VERSION}")
 print("release id", rel["id"], rel["html_url"], flush=True)
 
-assets = [
-    (os.path.join(ROOT, "发布", f"JMComic收藏下载器_v{VERSION}.zip"),
-     f"JMComicDownloader_v{VERSION}.zip"),
-    (os.path.join(ROOT, "发布", "JMComic收藏下载器", "JMComicDownloader.exe"),
-     "JMComicDownloader.exe"),
-]
+if VERSION.startswith("2."):
+    assets = [
+        (os.path.join(ROOT, "发布", f"JMComic手机版_v{VERSION}.zip"),
+         f"JMComic_Android_v{VERSION}.zip"),
+        (os.path.join(ROOT, "发布", f"JMComic_v{VERSION}.apk"),
+         f"JMComic_v{VERSION}.apk"),
+    ]
+else:
+    assets = [
+        (os.path.join(ROOT, "发布", f"JMComic收藏下载器_v{VERSION}.zip"),
+         f"JMComicDownloader_v{VERSION}.zip"),
+        (os.path.join(ROOT, "发布", "JMComic收藏下载器", "JMComicDownloader.exe"),
+         "JMComicDownloader.exe"),
+    ]
 for path, name in assets:
     for attempt in range(6):
         try:

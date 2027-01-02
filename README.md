@@ -1,9 +1,11 @@
 # JMComic 收藏下载器
 
-一个 Windows 桌面小工具：登录自己的 JMComic 账号 → 拉取全部收藏 → 勾选要下的漫画 → 批量下载并按目录整理好，直接输出 PNG。
+一个 Windows 桌面小工具（另有 **Android 手机版**）：登录自己的 JMComic 账号 → 拉取全部收藏 → 勾选要下的漫画 → 批量下载并按目录整理好，直接输出 PNG。
 
 无命令行、无浏览器插件，双击 exe 就能用；账号密码只保存在本机 `config.json`（密码做混淆后落盘），不上传任何服务器。
 
+> **v2.0.0 手机版（Android）**：新增原生安卓应用 `JMComic_v2.0.0.apk`（Android 8.0+，约 120 KB）——一个本地 WebView 壳 + 纯 JavaScript 实现的 JM 客户端，不依赖电脑或服务器。功能与桌面版对齐：发现 / 搜索筛选 / 收藏管理 / 详情与评论 / 点赞 / **上下滑动观看 + 观看进度 + 继续观看** / 下载（真实落盘到手机）/ 下载记录（封面缩略图、搜索、双击看详情）/ 打卡 / 三套主题。已用桌面 Chromium 与 Node 壳服务完成全流程联调，**尚未在真机上实测**。桌面版仍为 v1.7.1。
+>
 > **v1.7.1**：应用图标更新——白底圆角方块上的 **JM 字母放大到图标高度约 42%**（原图标里的 JM 只占右下角一小块，任务栏 / 桌面小尺寸下看不清）；标题栏与登录页的品牌标记同步改版。
 >
 > **v1.7.0**：网络加速（参考 JMComic-qt 的分流 / 代理思路）。所有请求改用**持久 curl 会话复用**（接口 / 图床 / 观看共用连接池），支持**自动识别系统代理**与自定义 HTTP/SOCKS 代理；登录后**后台测速 API 与图床域名**并按快慢分流（结果缓存 `net_route.json`，30 分钟内有效），设置里新增「网络」页（代理模式、超时、可选 DoH 解析、立即测速）；观看页图片并发 6→12、预取窗口加大到 6 页并复用同一 async 会话，下载引擎同样走共享 async 会话与优选域名。
@@ -27,6 +29,20 @@
 - 最新版：[Releases](https://github.com/waiseset/jmcomic-downloader/releases/latest) 里的 `JMComicDownloader_v1.7.1.zip`（exe + 使用说明 + 截图）
 - 只要程序本体：同页面的 `JMComicDownloader.exe`，单文件免安装
 - Windows 10/11，无需 Python 环境
+- **手机版（Android 8.0+）**：从 [v2.0.0 发布页](https://github.com/waiseset/jmcomic-downloader/releases/tag/v2.0.0) 下载 `JMComic_Android_v2.0.0.zip`（APK + 使用说明 + 截图）或单独下载 `JMComic_v2.0.0.apk`，传到手机安装（需允许「安装未知来源应用」）
+
+## 手机版（Android v2.0.0）
+
+- 整个应用 = 一个原生 WebView 壳（Java，`mobile/android/`）+ 在页面内运行的 JS 客户端（`mobile/mobile-net.js`、`mobile-api.js`、`mobile-ui.js`、`mobile.css`），界面复用桌面版的 `ui/index.html`、`ui/app.js`、`ui/style.css`。
+- 账号数据、下载文件、观看进度、下载记录都只存在手机的应用私有目录里；不使用任何第三方服务器。
+- 下载：图片用 Chromium Canvas 解码分片（与桌面版 `jmcomic` 的 `JmImageTool` 算法一致，按章节 ID + 不含扩展名的文件名算分片数），经 Android 原生桥写入应用私有目录 `下载目录/漫画名/…`（单话平铺，多话按 `第1话/第2话` 分目录），图片默认转 `.jpg`。
+- 网络：接口 4 个域名轮询故障切换、图床域名自动选择、长连接复用（XHR keep-alive）；支持 401 自动重新登录重试。
+- 观看：详情页点「观看」进入竖向连续滚动，按 12 张/批并发预取、预取窗口 6 页；进度按账号自动保存（`reader_progress.json`），详情页顶部「继续观看」可一键续读；`Esc` 逐层返回。
+- 已知限制：暂未在真机上实测（仅在桌面 Chromium 390×844 视口 + Node 壳服务中跑通全流程）；导出记录使用应用私有目录，未申请外部存储权限。
+
+| 手机版登录 | 手机版封面宫格 | 手机版详情 | 手机版上下滑动观看 | 手机版下载记录 |
+| --- | --- | --- | --- | --- |
+| ![m-login](docs/screenshots/mobile_login.png) | ![m-main](docs/screenshots/mobile_main.png) | ![m-detail](docs/screenshots/mobile_detail.png) | ![m-watch](docs/screenshots/mobile_watch.png) | ![m-records](docs/screenshots/mobile_records.png) |
 
 ## 功能
 
@@ -136,6 +152,7 @@ pip install jmcomic pyinstaller pillow
 python jm_web.py            # 源码直接跑（v1.4 新界面，WebView2）
 python build_web.py         # 打包单文件 exe → dist/JMComicDownloader.exe
 python jm_gui.py            # 旧版 Tk 界面（保留）
+python tools/build_mobile.py  # 安卓 APK → dist_mobile/JMComic_v2.0.0.apk（需 JDK 21 + build-tools 34 + android.jar，路径见脚本顶部）
 ```
 
 自检参数（开发用）：

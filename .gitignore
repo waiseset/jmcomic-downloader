@@ -58,3 +58,6 @@ GitHub推送与发布指南.md
 # v1.7 runtime
 net_route.json
 tmp_*/
+
+# v2.0 mobile build output
+dist_mobile/

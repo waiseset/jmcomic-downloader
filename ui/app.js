@@ -1287,7 +1287,7 @@ function watchNextMissing() {
   const W = S.watch;
   if (!W) return -1;
   const total = W.total || 0;
-  const fwdEnd = total ? Math.min(total - 1, W.cur + 4) : W.cur + 4;
+  const fwdEnd = total ? Math.min(total - 1, W.cur + 6) : W.cur + 6;
   for (let i = W.cur; i <= fwdEnd; i++) {
     const k = W.ch + ':' + i;
     if (!W.cache.has(k) && !W.failed.has(k)) return i;
@@ -1309,7 +1309,7 @@ async function watchPump() {
     while (S.watch === W && W.ch === ch) {
       const miss = watchNextMissing();
       if (miss < 0) break;
-      const count = Math.min(6, (W.total || miss + 6) - miss);
+      const count = Math.min(8, (W.total || miss + 8) - miss);
       if (count <= 0) break;
       const r = await watchFetch(ch, miss, count);
       if (S.watch !== W || W.ch !== ch) break;
@@ -1346,7 +1346,7 @@ async function watchGoto(ch, idx) {
   $('#watchPage').textContent = (W.cur + 1) + ' / …';
   $('#watchSpin').classList.remove('hidden');
   const start = Math.max(0, W.cur - 1);
-  const r = await watchFetch(ch, start, 8);
+  const r = await watchFetch(ch, start, 10);
   if (S.watch !== W || seq !== W.seq) return;
   $('#watchSpin').classList.add('hidden');
   if (!r || r.ok === false) { toast((r && r.error) || '加载图片失败'); return; }
@@ -1470,6 +1470,50 @@ function closeModal(id) {
   if (id === 'modalSettings') S.settingsOpen = false;
 }
 
+
+/* ---------------------------------------------------------------- 网络（v1.7.0） */
+function renderNetState(net) {
+  if (net) S.net = net;
+  const n = S.net || {};
+  const pr = n.proxy || {};
+  const txt = $('#netStateText');
+  if (txt) txt.textContent = pr.active ? `当前代理：${pr.url}` : '当前：直连（未使用代理）';
+  const box = $('#netRoute');
+  if (!box) return;
+  const r = n.route || {};
+  if (!r.ts) {
+    box.innerHTML = '<div class="nr-row"><span class="nr-dom">尚未测速：登录后会自动测速，也可点「立即测速」。</span></div>';
+    return;
+  }
+  const when = new Date(r.ts * 1000).toLocaleString();
+  const esc = (x) => String(x == null ? '' : x).replace(/[<>&"]/g, (c) => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', '"': '&quot;' }[c]));
+  const row = (x, kind) => {
+    const val = x.ok ? (kind === 'api' ? `${x.ms} ms` : `${Math.round(x.kbps || 0)} KB/s`) : '不可用';
+    return `<div class="nr-row"><span class="nr-dom">${x.ok ? '●' : '○'} ${esc(x.domain)}</span><span class="nr-val ${x.ok ? '' : 'nr-bad'}">${val}</span></div>`;
+  };
+  const api = r.api || [], img = r.image || [];
+  box.innerHTML = `<div class="nr-head"><span>上次测速：${esc(when)}（${(Math.round((r.cost_ms || 0) / 100) / 10)}s）</span></div>`
+    + '<div class="nr-head"><span>API 线路（按延迟）</span></div>' + api.map((x) => row(x, 'api')).join('')
+    + '<div class="nr-head"><span>图床线路（按速度）</span></div>' + img.map((x) => row(x, 'image')).join('');
+}
+async function runNetTest() {
+  const btn = $('#netTestBtn');
+  if (btn) btn.disabled = true;
+  const txt = $('#netStateText');
+  if (txt) txt.textContent = '正在测速 API / 图床线路（使用已保存的设置）…';
+  let r;
+  try { r = await api().net_test(8); } catch (e) { r = { ok: false, error: String(e) }; }
+  if (btn) btn.disabled = false;
+  if (r && r.ok) {
+    renderNetState(r.net || S.net);
+    toast('测速完成，已应用优选线路');
+  } else {
+    toast('测速失败：' + ((r && r.error) || '未知错误'));
+    renderNetState(S.net);
+  }
+  return r;
+}
+
 /* ---------------------------------------------------------------- 设置 */
 function openSettings() {
   const c = S.cfg;
@@ -1483,6 +1527,13 @@ function openSettings() {
   $('#setOnlyNew').checked = !!c.only_new;
   $('#setAutoCheckin').checked = c.auto_checkin !== false;
   $('#setTray').checked = c.tray !== false;
+  $('#setProxyMode').value = c.net_proxy_mode || 'auto';
+  $('#setProxyUrl').value = c.net_proxy_url || '';
+  $('#setNetTimeout').value = c.net_timeout || 12;
+  $('#setDohUrl').value = c.net_doh_url || 'https://doh.pub/dns-query';
+  $('#setDoh').checked = !!c.net_doh;
+  $('#setAutoRoute').checked = c.net_auto_route !== false;
+  renderNetState(S.net || null);
   S.settingsOpen = true;
   markThemeCards();
   $('#modalSettings').classList.remove('hidden');
@@ -1491,6 +1542,7 @@ function openSettings() {
 function showSetPage(page) {
   $$('#setNav button').forEach((b) => b.classList.toggle('on', b.dataset.page === page));
   $$('#modalSettings section[data-page]').forEach((s) => s.classList.toggle('hidden', s.dataset.page !== page));
+  if (page === 'network') renderNetState(S.net || null);
 }
 function markThemeCards() {
   $$('.theme-card').forEach((c) => c.classList.toggle('on', c.dataset.theme === S.theme));
@@ -1507,12 +1559,19 @@ async function saveSettings() {
     only_new: $('#setOnlyNew').checked,
     auto_checkin: $('#setAutoCheckin').checked,
     tray: $('#setTray').checked,
+    net_proxy_mode: $('#setProxyMode').value,
+    net_proxy_url: $('#setProxyUrl').value.trim(),
+    net_timeout: parseInt($('#setNetTimeout').value, 10) || 12,
+    net_doh_url: $('#setDohUrl').value.trim() || 'https://doh.pub/dns-query',
+    net_doh: $('#setDoh').checked,
+    net_auto_route: $('#setAutoRoute').checked,
     theme: S.theme,
   };
   let r;
   try { r = await api().save_settings(payload); } catch (e) { r = { ok: false, error: String(e) }; }
   if (r && r.ok) {
     S.cfg = r.config;
+    if (r.net) { S.net = r.net; renderNetState(S.net); }
     if ('only_new' in payload) {
       // 不同步到当前筛选，避免误以为列表被清空
     }
@@ -2029,6 +2088,7 @@ function bindUI() {
     if (r && r.path) $('#setOutDir').value = r.path;
   });
   $('#setSave').addEventListener('click', saveSettings);
+  $('#netTestBtn').addEventListener('click', runNetTest);
   $('.theme-cards').addEventListener('click', (e) => {
     const c = e.target.closest('.theme-card');
     if (!c) return;
@@ -2127,6 +2187,10 @@ window.__pyEvent = function (name, d) {
       else if (d && d.msg) setStatus(d.msg);
       return;
     }
+    if (name === 'net_route') {
+      if (d && d.net) { S.net = d.net; renderNetState(S.net); }
+      return;
+    }
     if (name === 'dl_start') {
       S.busy = true;
       S.dl.total = d.total || 0;
@@ -2186,6 +2250,7 @@ async function boot() {
   if (S.booted) return;
   S.booted = true;
   const b = await api().boot();
+  S.net = b.net || null;
   S.cfg = b.config || {};
   S.accounts = b.accounts || [];
   S.userInfo = b.user_info || {};
@@ -2200,8 +2265,8 @@ async function boot() {
   S.records = b.records || [];
   S.recordIds = new Set(S.records.map((x) => String(x.id)));
   setTheme(S.theme, false);
-  $('#verText').textContent = 'v' + (b.version || '1.6.0');
-  $('#loginVer').textContent = 'v' + (b.version || '1.6.0');
+  $('#verText').textContent = 'v' + (b.version || '1.7.0');
+  $('#loginVer').textContent = 'v' + (b.version || '1.7.0');
   syncAccounts();
   bindUI();
   if (b.last_user) {
@@ -2219,7 +2284,7 @@ async function boot() {
 }
 
 window.__state = S;
-window.__ui = { openDetail, closeDetail, openWatch, closeWatch, openRecordsModal, closeModal, loadComments, watchGoto };
+window.__ui = { openDetail, closeDetail, openWatch, closeWatch, openRecordsModal, closeModal, loadComments, watchGoto, runNetTest, renderNetState };
 
 window.addEventListener('pywebviewready', () => {
   boot().catch((e) => {

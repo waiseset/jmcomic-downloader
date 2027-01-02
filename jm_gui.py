@@ -50,6 +50,8 @@ import jmcomic
 from jmcomic import JmOption
 from jmcomic.jm_task_context import DownloadControl
 
+import jm_net as net
+
 APP_NAME = "JMComic 收藏下载器"
 APP_VERSION = "1.3.9"
 
@@ -227,6 +229,13 @@ def default_config():
         "tray": True,
         "only_new": False,
         "last_user": "",
+        # 网络（v1.7.0）：代理 / DoH / 自动测速优选线路
+        "net_proxy_mode": "auto",
+        "net_proxy_url": "",
+        "net_doh": False,
+        "net_doh_url": "https://doh.pub/dns-query",
+        "net_timeout": 12,
+        "net_auto_route": True,
     }
 
 
@@ -275,6 +284,11 @@ def load_config():
             cfg[k] = default_config()[k]
     if not os.path.exists(path) or os.path.getsize(path) == 0 or raw != cfg:
         save_config(cfg)
+    try:
+        net.configure(cfg, route_file=os.path.join(app_dir(), "net_route.json"))
+        net.apply_cached_route()
+    except Exception:
+        pass
     return cfg
 
 
@@ -282,6 +296,10 @@ def save_config(cfg):
     try:
         with open(config_path(), "w", encoding="utf-8") as f:
             json.dump(cfg, f, ensure_ascii=False, indent=2)
+    except Exception:
+        pass
+    try:
+        net.configure(cfg, route_file=os.path.join(app_dir(), "net_route.json"))
     except Exception:
         pass
 
@@ -749,6 +767,18 @@ def build_option(user, pwd, out_dir, suffix=".png", image_threads=64, photo_thre
     rule 默认 Bd_Aid_Pindex：先落到 <base_dir>/<相册ID>/<章节序号>/，
     下载完成后再由 finalize_album_dir 整理成「漫画名/图片」或「漫画名/第N话/图片」。
     """
+    try:
+        net.ensure_configured()
+        postman = net.postman_config()
+        timeout = int(net.settings().get("net_timeout", 12))
+        api_domains = net.fast_api_domains()
+    except Exception:
+        postman = {"type": "curl_cffi", "meta_data": {"impersonate": "chrome"}}
+        timeout = 12
+        api_domains = []
+    client_cfg = {"impl": "api", "postman": postman, "timeout": timeout, "retry_times": 4}
+    if api_domains:
+        client_cfg["domain"] = {"api": api_domains}
     return JmOption.construct({
         "dir_rule": {"base_dir": out_dir, "rule": rule},
         "download": {
@@ -757,7 +787,7 @@ def build_option(user, pwd, out_dir, suffix=".png", image_threads=64, photo_thre
             "threading": {"image": int(image_threads), "photo": int(photo_threads)},
             "threading_batch_count": 5,
         },
-        "client": {"impl": "api", "postman": {"type": "curl_cffi"}, "timeout": 15, "retry_times": 4},
+        "client": client_cfg,
         "auth": {"username": user, "password": pwd},
     })
 
@@ -860,8 +890,23 @@ def make_counting_downloader(on_image):
                 try:
                     from jmcomic import JmModuleConfig
                     from jmcomic.jm_toolkit import JmcomicText
-                    info = JmcomicText.parse_jm_media_url(img_url, prefer_original=False)
                     client = cls.shared_client
+                    # 先用 jm_net 测速缓存里的优选图床顺序，命中新鲜缓存就不再现场阻塞探测
+                    try:
+                        cached = net.last_route()
+                        fresh = net.route_fresh(1800)
+                        fast = net.fast_image_domains()
+                        if cached and fresh and fast and client is not None:
+                            fail = client._image_domain_fail_count
+                            for item in cached.get("image") or []:
+                                fail[item.get("domain")] = 0 if item.get("ok") else 1000
+                            cls.healthy_domains = fast[:6]
+                            cur = list(JmModuleConfig.DOMAIN_IMAGE_LIST or [])
+                            JmModuleConfig.DOMAIN_IMAGE_LIST = fast + [d for d in cur if d not in fast]
+                            return
+                    except Exception:
+                        pass
+                    info = JmcomicText.parse_jm_media_url(img_url, prefer_original=False)
                     if info and client is not None and getattr(client, "_session", None) is not None:
                         path, candidates = info
                         headers = {**JmModuleConfig.APP_HEADERS_TEMPLATE,
@@ -869,7 +914,7 @@ def make_counting_downloader(on_image):
                         async def probe(dom):
                             try:
                                 r = await client._session.get(
-                                    f"https://{dom}{path}", headers=headers, timeout=2.5)
+                                    f"https://{dom}{path}", headers=headers, timeout=1.8)
                                 return dom, (r.status_code == 200 and len(r.content) > 0)
                             except Exception:
                                 return dom, False
@@ -1002,7 +1047,17 @@ async def _download_all(user, pwd, out_dir, targets, cfg, queue_, stop_event, st
     album_sem = asyncio.Semaphore(album_workers)
     CountingDownloader = make_counting_downloader(lambda: _bump(stats, queue_))
     CountingDownloader.global_sem = asyncio.Semaphore(global_images)
-    shared_client = option.new_jm_async_client(max_clients=global_images)
+    _fast_domains = None
+    try:
+        _fast_domains = net.fast_api_domains() or None
+    except Exception:
+        _fast_domains = None
+    shared_client = option.new_jm_async_client(max_clients=global_images,
+                                               domain_list=_fast_domains)
+    try:
+        await net.prepare_async_client(shared_client, max_clients=global_images)
+    except Exception:
+        pass
     await shared_client.setup()
     CountingDownloader.shared_client = shared_client
     CountingDownloader.domain_lock = asyncio.Lock()

@@ -17,8 +17,9 @@ import threading
 import traceback
 
 import jm_gui as core
+import jm_net as net
 
-APP_VERSION = "1.6.0"
+APP_VERSION = "1.7.0"
 TITLE = "JMComic 收藏下载器"
 
 VERSION = APP_VERSION
@@ -192,6 +193,8 @@ class Bridge:
         self._allow_close = False
         self._checkin_busy = False
         self._checkin_done = False
+        self._photo_cache = {}
+        self._net_route = None
 
     # ------------------------------------------------------------ 工具
     def _emit(self, name, payload):
@@ -250,7 +253,7 @@ class Bridge:
         try:
             if not (self.option and self.user):
                 return {}
-            cli = self.option.new_jm_client()
+            cli = net.shared_sync_client(self.option)
             resp = cli.login(self.user, self.pwd)
             info = self._parse_user_info(resp)
             if info:
@@ -327,7 +330,67 @@ class Bridge:
             "user_info": self.user_info,
             "checkin_done": self._checkin_done,
             "records": self._records_list(),
+            "net": self._net_summary(),
         }
+
+    # ------------------------------------------------------------ 网络（v1.7.0）
+    def _net_summary(self):
+        try:
+            route = net.last_route() or {}
+        except Exception:
+            route = {}
+        try:
+            pstate = net.proxy_state()
+        except Exception:
+            pstate = {"mode": "auto", "url": "", "system": "", "active": False}
+        return {"proxy": pstate, "route": route, "settings": net.settings()}
+
+    def net_info(self):
+        """返回当前代理状态与上次线路测速结果。"""
+        return {"ok": True, "net": self._net_summary()}
+
+    def _net_route_done(self, route):
+        """后台测速完成：更新 API 域名顺序，并把结果推给界面。"""
+        try:
+            self._net_route = route
+            if self.option and net.fast_api_domains():
+                self.option.client.domain = {"api": net.fast_api_domains()}
+        except Exception:
+            pass
+        try:
+            self._emit("net_route", {"net": self._net_summary()})
+        except Exception:
+            pass
+
+    def net_test(self, maxtime=8):
+        """立即测速全部 API / 图床域名并应用优选结果（设置页「开始测速」）。"""
+        try:
+            try:
+                timeout = max(3, min(15, int(maxtime or 8)))
+            except Exception:
+                timeout = 8
+            route = net.run_speedtest(timeout=timeout, apply=True)
+            self._net_route = route
+            ok_api = [x for x in route.get("api") or [] if x.get("ok")]
+            ok_img = [x for x in route.get("image") or [] if x.get("ok")]
+            if ok_api and self.option:
+                try:
+                    self.option.client.domain = {"api": net.fast_api_domains()}
+                except Exception:
+                    pass
+            if net.settings().get("net_doh"):
+                try:
+                    net.warm_doh(net._warm_hosts())
+                except Exception:
+                    pass
+            self._log("线路测速：API %d/%d 可用，图床 %d/%d 可用，用时 %.1fs" % (
+                len(ok_api), len(route.get("api") or []),
+                len(ok_img), len(route.get("image") or []),
+                (route.get("cost_ms") or 0) / 1000.0))
+            return {"ok": True, "net": self._net_summary()}
+        except Exception as e:
+            return {"ok": False, "error": "%s: %s" % (type(e).__name__, e),
+                    "net": self._net_summary()}
 
     def pick_account(self, username):
         for a in self.cfg.get("accounts", []):
@@ -343,19 +406,27 @@ class Bridge:
             return {"ok": False}
         allowed = ("out_dir", "suffix", "image_threads", "photo_threads", "album_workers",
                    "skip_exist", "only_new", "sort_mode", "view_mode", "theme", "fav_workers",
-                   "auto_checkin", "tray")
+                   "auto_checkin", "tray", "net_proxy_mode", "net_proxy_url", "net_doh",
+                   "net_doh_url", "net_timeout", "net_auto_route")
         for k in allowed:
             if k in data:
                 self.cfg[k] = data[k]
         if self.cfg.get("theme") not in ("light", "dark"):
             self.cfg["theme"] = "light"
         core.save_config(self.cfg)
+        try:
+            net.configure(self.cfg)
+            if self.option:
+                # 网络设置变更后重建客户端域名顺序，下次请求即生效
+                self.option.client.domain = {"api": net.fast_api_domains()}
+        except Exception:
+            pass
         if "out_dir" in data:
             try:
                 os.makedirs(self._out_dir(), exist_ok=True)
             except Exception:
                 pass
-        return {"ok": True, "config": dict(self.cfg)}
+        return {"ok": True, "config": dict(self.cfg), "net": self._net_summary()}
 
     def choose_dir(self):
         try:
@@ -735,6 +806,13 @@ class Bridge:
             self._watch_client = None
             self._domain_checked = False
             self._checkin_done = False
+            self._photo_cache = {}
+            try:
+                net.reset_clients()
+                net.apply_cached_route()
+                net.background_setup(log=self._log, on_route=self._net_route_done)
+            except Exception:
+                pass
             self.user_info = self._parse_user_info(login_resp)
             self.records = core.load_records()
             # 记住账号
@@ -864,7 +942,7 @@ class Bridge:
             order = str(order or "mr")
             if order not in ("mr", "mv", "tf", "mp", "new", "old", "md", "tr"):
                 order = "mr"
-            cli = self.option.new_jm_client()
+            cli = net.shared_sync_client(self.option)
             pg = cli.search_site(kw, page=page, order_by=order, time=time, category=category)
             fav_ids = {str(it.get("album_id") or it.get("aid")) for it in self.fav_items}
             items = []
@@ -884,7 +962,7 @@ class Bridge:
         if not self.option or not aid:
             return {"ok": False, "error": "未登录"}
         try:
-            cli = self.option.new_jm_client()
+            cli = net.shared_sync_client(self.option)
             resp = cli.toggle_favorite_album(aid)
             data = getattr(resp, "model_data", None)
             typ = getattr(data, "type", None)
@@ -952,7 +1030,7 @@ class Bridge:
             order = str(order or "mv")
             if order not in ("mr", "mv", "tf", "mp", "new", "old", "md", "tr"):
                 order = "mv"
-            cli = self.option.new_jm_client()
+            cli = net.shared_sync_client(self.option)
             pg = cli.categories_filter(page, time, category, order)
             items = [core.search_meta_to_album(aid, meta) for aid, meta in pg.content]
             self.discover_items = self._annotate(self._mark_fav(items))
@@ -967,7 +1045,7 @@ class Bridge:
             return {"ok": False, "error": "请先登录"}
         try:
             page = max(1, int(page or 1))
-            cli = self.option.new_jm_client()
+            cli = net.shared_sync_client(self.option)
             pg = cli.watch_list(page)
             items = [core.search_meta_to_album(aid, meta) for aid, meta in pg.content]
             self.watch_items = self._annotate(self._mark_fav(items))
@@ -987,7 +1065,7 @@ class Bridge:
             category = str(category or "0")
             if not re.match(r"^[A-Za-z0-9_]+$", category):
                 category = "0"
-            cli = self.option.new_jm_client()
+            cli = net.shared_sync_client(self.option)
             fn = {"day": cli.day_ranking, "week": cli.week_ranking,
                   "month": cli.month_ranking}[kind]
             pg = fn(page, category)
@@ -1004,7 +1082,7 @@ class Bridge:
             return {"ok": False, "error": "请先登录"}
         try:
             page = max(1, int(page or 1))
-            cli = self.option.new_jm_client()
+            cli = net.shared_sync_client(self.option)
             resp = cli.req_api("/forum", params={"mode": "manhua", "page": page})
             rd = getattr(resp, "res_data", None)
             if not isinstance(rd, dict):
@@ -1043,7 +1121,7 @@ class Bridge:
             return {"ok": False, "error": "正在打卡，请稍候"}
         self._checkin_busy = True
         try:
-            cli = self.option.new_jm_client()
+            cli = net.shared_sync_client(self.option)
             r = cli.daily_checkin()
             code = int(getattr(r, "code", 0) or 0)
             msg = str(getattr(r, "msg", "") or "").strip()
@@ -1077,7 +1155,7 @@ class Bridge:
             if not os.path.exists(path):
                 if not self.option:
                     return {"ok": False}
-                cli = self.option.new_jm_client()
+                cli = net.shared_sync_client(self.option)
                 path = core.fetch_cover(cli, aid)
             if path and os.path.exists(path):
                 data = _scaled_data_url(path, 720, 82)
@@ -1110,7 +1188,7 @@ class Bridge:
                     if not os.path.exists(path):
                         if not self.option:
                             return None
-                        cli = self.option.new_jm_client()
+                        cli = net.shared_sync_client(self.option)
                         path = core.fetch_cover(cli, aid)
                     if path and os.path.exists(path):
                         return _thumb_data_url(path, aid)
@@ -1154,7 +1232,7 @@ class Bridge:
             if self.option:
                 detail = self._detail_cache.get(aid)
                 if detail is None:
-                    cli = self.option.new_jm_client()
+                    cli = net.shared_sync_client(self.option)
                     detail = cli.get_album_detail(aid)
                     self._detail_cache[aid] = detail
                     if len(self._detail_cache) > 60:
@@ -1261,7 +1339,7 @@ class Bridge:
         if not self.option:
             return {"ok": False, "error": "未登录"}
         try:
-            cli = self.option.new_jm_client()
+            cli = net.shared_sync_client(self.option)
             resp = cli.like_album(aid)
             rd = getattr(resp, "res_data", None)
             msg = str(rd.get("msg") or "") if isinstance(rd, dict) else ""
@@ -1298,7 +1376,7 @@ class Bridge:
             return {"ok": False, "error": "未登录"}
         try:
             page = max(1, int(page or 1))
-            cli = self.option.new_jm_client()
+            cli = net.shared_sync_client(self.option)
             resp = cli.req_api("/forum", params={"mode": "manhua", "aid": aid, "page": page, "lang": "chs"})
             md = getattr(resp, "model_data", None)
             if not isinstance(md, dict):
@@ -1572,7 +1650,21 @@ class Bridge:
         if self._watch_client is None:
             if not self.option:
                 raise RuntimeError("未登录，无法在线观看")
-            self._watch_client = self.option.new_jm_async_client(max_clients=16)
+            domains = None
+            try:
+                net.ensure_configured()
+                domains = net.fast_api_domains() or None
+            except Exception:
+                domains = None
+            self._watch_client = self.option.new_jm_async_client(
+                max_clients=24, domain_list=domains)
+            try:
+                net.apply_cached_route()
+            except Exception:
+                pass
+            asyncio.run_coroutine_threadsafe(
+                net.prepare_async_client(self._watch_client, max_clients=24),
+                self._wloop).result(30)
             asyncio.run_coroutine_threadsafe(self._watch_client.setup(), self._wloop).result(60)
             self._domain_checked = False
         return self._watch_client
@@ -1618,9 +1710,6 @@ class Bridge:
                 return {"ok": True, "local": True,
                         "progress": self._progress_of(aid),
                         "chapters": [{"name": c["name"], "pages": len(c["_paths"])} for c in local]}
-            cli = None
-            if self.option:
-                cli = self.option.new_jm_async_client(max_clients=16)
             self._ensure_watch_client()
             wc = self._watch_client
 
@@ -1665,6 +1754,19 @@ class Bridge:
             try:
                 from jmcomic import JmModuleConfig
                 from jmcomic.jm_toolkit import JmcomicText
+                # 已有新鲜测速结果就直接用，不再现场阻塞探测
+                try:
+                    fast = net.fast_image_domains() if net.route_fresh(1800) else []
+                    if fast:
+                        fail = self._watch_client._image_domain_fail_count
+                        cached = (net.last_route() or {}).get("image") or []
+                        for item in cached:
+                            fail[item.get("domain")] = 0 if item.get("ok") else 1000
+                        cur = list(JmModuleConfig.DOMAIN_IMAGE_LIST or [])
+                        JmModuleConfig.DOMAIN_IMAGE_LIST = fast + [d for d in cur if d not in fast]
+                        return
+                except Exception:
+                    pass
                 info = JmcomicText.parse_jm_media_url(img_url, prefer_original=False)
                 if not info:
                     return
@@ -1674,7 +1776,7 @@ class Bridge:
                 async def probe(dom):
                     try:
                         r = await self._watch_client._session.get(
-                            "https://%s%s" % (dom, path), headers=headers, timeout=2.5)
+                            "https://%s%s" % (dom, path), headers=headers, timeout=1.8)
                         return dom, (r.status_code == 200 and len(r.content) > 0)
                     except Exception:
                         return dom, False
@@ -1705,12 +1807,18 @@ class Bridge:
 
     async def _fetch_pages_async(self, pid, start, count):
         wc = self._watch_client
-        photo = await wc.get_photo_detail(pid, fetch_album=False)
+        photo = self._photo_cache.get(pid)
+        if photo is None:
+            photo = await wc.get_photo_detail(pid, fetch_album=False)
+            self._photo_cache[pid] = photo
+            if len(self._photo_cache) > 40:
+                for k in list(self._photo_cache.keys())[:10]:
+                    self._photo_cache.pop(k, None)
         pages = [photo[i] for i in range(len(photo))]
         total = len(pages)
         start = max(0, int(start))
         end = min(total, start + max(1, int(count)))
-        sem = asyncio.Semaphore(6)
+        sem = asyncio.Semaphore(12)
 
         async def one(i):
             async with sem:
@@ -1724,7 +1832,7 @@ class Bridge:
             if img.mode not in ("RGB", "RGBA"):
                 img = img.convert("RGB")
             buf = io.BytesIO()
-            img.convert("RGB").save(buf, "JPEG", quality=88)
+            img.convert("RGB").save(buf, "JPEG", quality=85)
             return i, _data_url(buf.getvalue(), "image/jpeg")
 
         out = {}
@@ -1743,7 +1851,7 @@ class Bridge:
         try:
             ch = int(ch or 0)
             start = int(start or 0)
-            count = max(1, min(12, int(count or 6)))
+            count = max(1, min(16, int(count or 6)))
             cache = self._watch_cache.get(aid)
             if not cache:
                 r = self.watch_chapters(aid)
